@@ -1,0 +1,1415 @@
+--[[
+====================================================================
+  TP HUB  |  Rayfield UI  |  Tema Roxo e Preto
+  Compativel com Delta Executor (Mobile / Android)
+====================================================================
+
+  O QUE FAZ
+  1) "TP para Spawn"  - mostra um botao flutuante redondo e arrastavel que
+                        leva voce ao spawn da partida. O spawn e atualizado
+                        sozinho quando voce morre e renasce.
+  2) "TP por Local"   - digite o nome de um local do mapa (Model, Part ou
+                        SpawnLocation) e teleporte ate ele.
+  3) Favoritos (sessao), historico, voltar ao spawn, esconder interface,
+     notificacoes e liga/desliga individual de cada funcao.
+
+  REGRA DE OURO: NENHUMA COORDENADA E INVENTADA
+  - Spawn   -> Player.RespawnLocation / SpawnLocation do mapa / posicao real
+               capturada quando seu personagem renasce.
+  - Locais  -> objetos que EXISTEM no Workspace do jogo (busca por nome).
+  - Favoritos de posicao -> posicao real do SEU personagem no momento do
+               cadastro.
+
+  LIMITACOES (o script avisa quando acontecem)
+  - Anti-cheat/servidor pode devolver o personagem (teleporte bloqueado).
+  - StreamingEnabled: partes distantes podem nao existir no seu cliente.
+  - Personagem morto, ancorado (cutscene/menu) ou destino abaixo do void.
+]]
+
+----------------------------------------------------------------------
+-- [1] SERVICOS, AMBIENTE E LIMPEZA DE EXECUCOES ANTERIORES
+----------------------------------------------------------------------
+local Players          = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService     = game:GetService("TweenService")
+local CoreGui          = game:GetService("CoreGui")
+local Workspace        = game:GetService("Workspace")
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait()
+    LocalPlayer = Players.LocalPlayer
+end
+
+-- getgenv() sobrevive a re-execucoes (usado para guardar favoritos da sessao)
+local ENV = (getgenv and getgenv()) or _G
+
+-- Se o script ja estava rodando, remove a instancia antiga antes de criar outra
+if ENV.__TPHUB and ENV.__TPHUB.Destroy then
+    pcall(ENV.__TPHUB.Destroy)
+end
+
+-- Dados da sessao, separados por jogo (PlaceId)
+ENV.__TPHUB_SESSIONS = ENV.__TPHUB_SESSIONS or {}
+local Session = ENV.__TPHUB_SESSIONS[game.PlaceId]
+if not Session then
+    Session = { Favorites = {}, History = {}, ButtonPos = {} }
+    ENV.__TPHUB_SESSIONS[game.PlaceId] = Session
+end
+
+----------------------------------------------------------------------
+-- [2] CONFIGURACOES, TEMA E ESTADO
+----------------------------------------------------------------------
+local CONFIG = {
+    HistoryLimit    = 10,    -- quantos destinos o historico guarda
+    FavoriteLimit   = 50,
+    StandOffset     = 4,     -- studs acima da superficie ao chegar
+    VerifyDelay     = 0.4,   -- espera antes de conferir se o servidor aceitou
+    VerifyTolerance = 30,    -- studs de tolerancia na conferencia
+    DragThreshold   = 10,    -- pixels de movimento para virar "arrastar"
+    DropdownCap     = 80,    -- maximo de locais exibidos na lista
+    MaxDepth        = 2,     -- profundidade maxima da varredura da lista
+    StreamTimeout   = 1.5,   -- segundos aguardando o mapa carregar (streaming)
+    Placeholder     = "Selecione...",
+    NotifyImage     = 4483362458,
+    OkColor         = Color3.fromRGB(74, 222, 128),
+    ErrColor        = Color3.fromRGB(248, 113, 113),
+    Accent          = Color3.fromRGB(192, 132, 252),
+}
+
+-- Tema roxo e preto do Rayfield (tabela de cores customizada)
+local PurpleTheme = {
+    TextColor = Color3.fromRGB(245, 238, 255),
+    Background = Color3.fromRGB(10, 7, 16),
+    Topbar = Color3.fromRGB(20, 12, 34),
+    Shadow = Color3.fromRGB(0, 0, 0),
+    NotificationBackground = Color3.fromRGB(14, 9, 24),
+    NotificationActionsBackground = Color3.fromRGB(168, 85, 247),
+    TabBackground = Color3.fromRGB(26, 16, 44),
+    TabStroke = Color3.fromRGB(88, 40, 150),
+    TabBackgroundSelected = Color3.fromRGB(147, 51, 234),
+    TabTextColor = Color3.fromRGB(214, 190, 245),
+    SelectedTabTextColor = Color3.fromRGB(255, 255, 255),
+    ElementBackground = Color3.fromRGB(20, 13, 33),
+    ElementBackgroundHover = Color3.fromRGB(30, 19, 50),
+    SecondaryElementBackground = Color3.fromRGB(14, 9, 24),
+    ElementStroke = Color3.fromRGB(70, 36, 115),
+    SecondaryElementStroke = Color3.fromRGB(50, 26, 82),
+    SliderBackground = Color3.fromRGB(88, 40, 150),
+    SliderProgress = Color3.fromRGB(168, 85, 247),
+    SliderStroke = Color3.fromRGB(192, 132, 252),
+    ToggleBackground = Color3.fromRGB(16, 10, 28),
+    ToggleEnabled = Color3.fromRGB(168, 85, 247),
+    ToggleDisabled = Color3.fromRGB(80, 70, 100),
+    ToggleEnabledStroke = Color3.fromRGB(196, 140, 255),
+    ToggleDisabledStroke = Color3.fromRGB(110, 100, 130),
+    ToggleEnabledOuterStroke = Color3.fromRGB(100, 50, 170),
+    ToggleDisabledOuterStroke = Color3.fromRGB(50, 40, 70),
+    DropdownSelected = Color3.fromRGB(40, 24, 66),
+    DropdownUnselected = Color3.fromRGB(22, 14, 38),
+    InputBackground = Color3.fromRGB(16, 10, 28),
+    InputStroke = Color3.fromRGB(100, 50, 170),
+    PlaceholderColor = Color3.fromRGB(150, 130, 180),
+}
+
+-- Liga/desliga individual de cada funcao
+local Features = {
+    SpawnButton     = false, -- "TP para Spawn" (botao flutuante)
+    LocationTP      = false, -- "TP por Local"
+    BackToSpawn     = true,  -- botao "Voltar ao Spawn" do menu
+    Favorites       = true,
+    History         = true,
+    AutoSpawnUpdate = true,  -- atualizar o spawn ao renascer
+    PartialSearch   = true,  -- aceitar nome parcial ("lo" acha "Loja")
+    SafeCheck       = true,  -- checar void e se o servidor aceitou o teleporte
+    NotifySuccess   = true,
+    NotifyError     = true,
+    RestoreButton   = true,  -- mini botao "UI" quando a interface esta escondida
+}
+
+local State = {
+    Running = true,
+    SpawnCFrame = nil,
+    SpawnSource = "nao detectado",
+    SpawnExact = false,       -- true = CFrame real capturado (usa rotacao dele)
+    OriginalSpawn = nil,      -- primeiro spawn detectado
+    TypedLocation = "",
+    TypedAlias = "",
+    SelectedFavorite = nil,
+    SelectedHistory = nil,
+    MapList = {},             -- nomes detectados (para a lista)
+    MapTotal = 0,
+    Cycle = {},               -- indice de rodizio p/ nomes repetidos
+    Busy = false,
+    HiddenByScript = false,
+}
+
+local Connections = {}
+local function Connect(signal, fn)
+    local c = signal:Connect(fn)
+    table.insert(Connections, c)
+    return c
+end
+
+-- Declaracoes antecipadas (preenchidas mais abaixo)
+local Rayfield, Window
+local SpawnBtn, RestoreBtn
+local SpawnLabel, MapInfoLabel, InputLocation
+local DropMap, DropFav, DropHist
+local HistoryLabelMap = {}
+local function noop() end
+local RefreshHistoryDropdown, RefreshFavoritesDropdown, RefreshMapDropdown = noop, noop, noop
+local UpdateSpawnLabel = noop
+
+----------------------------------------------------------------------
+-- [3] UTILITARIOS
+----------------------------------------------------------------------
+local function Trim(s)
+    s = tostring(s or "")
+    s = s:gsub("^%s+", "")
+    s = s:gsub("%s+$", "")
+    return s
+end
+
+-- Dropdown do Rayfield devolve tabela (versao nova) ou string (antiga)
+local function FirstOption(v)
+    if type(v) == "table" then return v[1] end
+    return v
+end
+
+local function IsFiniteVec(v)
+    local function ok(n) return n == n and n > -1e7 and n < 1e7 end
+    return ok(v.X) and ok(v.Y) and ok(v.Z)
+end
+
+-- Meia altura (eixo Y do mundo) de uma Part, mesmo se estiver girada
+local function HalfHeight(part)
+    local cf, s = part.CFrame, part.Size
+    return (math.abs(cf.UpVector.Y) * s.Y
+          + math.abs(cf.RightVector.Y) * s.X
+          + math.abs(cf.LookVector.Y) * s.Z) / 2
+end
+
+local function GetChar()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    return char, char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
+end
+
+local function ScreenSize()
+    local cam = Workspace.CurrentCamera
+    return (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+end
+
+-- Cria a GUI no lugar mais seguro disponivel (gethui > CoreGui > PlayerGui)
+local function ProtectAndParent(gui)
+    pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+    local ok = pcall(function()
+        gui.Parent = (gethui and gethui()) or CoreGui
+    end)
+    if not ok or not gui.Parent then
+        gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    end
+end
+
+local function RefreshDropdown(dd, options)
+    if dd then pcall(function() dd:Refresh(options) end) end
+end
+
+local function ResetDropdown(dd)
+    if dd then pcall(function() dd:Set({ CONFIG.Placeholder }) end) end
+end
+
+----------------------------------------------------------------------
+-- [4] NOTIFICACOES (sucesso / erro)
+----------------------------------------------------------------------
+local function Notify(kind, title, content, duration)
+    if kind == "ok" and not Features.NotifySuccess then return end
+    if kind == "err" and not Features.NotifyError then return end
+    if kind == "err" then warn("[TP Hub] " .. title .. ": " .. tostring(content)) end
+    if not Rayfield then return end
+    pcall(function()
+        Rayfield:Notify({
+            Title = (kind == "ok" and "[OK] " or "[ERRO] ") .. title,
+            Content = content,
+            Duration = duration or 4.5,
+            Image = CONFIG.NotifyImage,
+        })
+    end)
+end
+
+----------------------------------------------------------------------
+-- [5] DETECCAO DE LOCAIS NO MAPA (apenas objetos que existem)
+----------------------------------------------------------------------
+local GENERIC_NAMES = {
+    part = true, meshpart = true, union = true, unionoperation = true,
+    wedge = true, wedgepart = true, cornerwedgepart = true, trusspart = true,
+    handle = true, model = true, folder = true, terrain = true, camera = true,
+}
+
+-- Personagens de jogadores nunca sao "locais"
+local function CollectPlayerCharacters()
+    local list = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Character then list[#list + 1] = p.Character end
+    end
+    return list
+end
+
+local function BelongsToPlayer(inst, chars)
+    for _, c in ipairs(chars) do
+        if inst == c or inst:IsDescendantOf(c) then return true end
+    end
+    return false
+end
+
+-- Busca por nome em TODO o Workspace. Retorna (lista, "exact"|"partial")
+local function SearchMap(query)
+    local q = query:lower()
+    local exact, partial = {}, {}
+    local chars = CollectPlayerCharacters()
+    local n = 0
+    for _, inst in ipairs(Workspace:GetDescendants()) do
+        n = n + 1
+        if n % 4000 == 0 then task.wait() end -- nao travar mapas gigantes
+        if (inst:IsA("BasePart") or inst:IsA("Model")) and not inst:IsA("Terrain") then
+            local nm = inst.Name:lower()
+            if nm == q then
+                if #exact < 300 and not BelongsToPlayer(inst, chars) then exact[#exact + 1] = inst end
+            elseif Features.PartialSearch and #partial < 150 and nm:find(q, 1, true) then
+                if not BelongsToPlayer(inst, chars) then partial[#partial + 1] = inst end
+            end
+        end
+    end
+    if #exact > 0 then return exact, "exact" end
+    return partial, "partial"
+end
+
+-- Varredura rapida para montar a lista "Locais detectados"
+-- Prioridade: SpawnLocation > Model > Part de nivel alto
+local function ScanMap()
+    local found, seen = {}, {}
+    local n = 0
+    for _, inst in ipairs(Workspace:GetDescendants()) do
+        n = n + 1
+        if n % 4000 == 0 then task.wait() end
+        local rank
+        if inst:IsA("SpawnLocation") then
+            rank = 1
+        elseif inst:IsA("Model") then
+            if not Players:GetPlayerFromCharacter(inst) then rank = 2 end
+        elseif inst:IsA("BasePart") and not inst:IsA("Terrain") then
+            local p = inst.Parent
+            if p == Workspace or (p and p:IsA("Folder")) then rank = 3 end
+        end
+        local key = inst.Name:lower()
+        if rank and not GENERIC_NAMES[key] and not seen[key] then
+            local depth, p = 0, inst.Parent
+            while p and p ~= Workspace and depth <= CONFIG.MaxDepth do
+                depth = depth + 1
+                p = p.Parent
+            end
+            if depth <= CONFIG.MaxDepth then
+                seen[key] = true
+                found[#found + 1] = { Name = inst.Name, Rank = rank }
+            end
+        end
+    end
+    table.sort(found, function(a, b)
+        if a.Rank ~= b.Rank then return a.Rank < b.Rank end
+        return a.Name:lower() < b.Name:lower()
+    end)
+    local list = {}
+    for i = 1, math.min(#found, CONFIG.DropdownCap) do list[i] = found[i].Name end
+    State.MapList = list
+    State.MapTotal = #found
+end
+
+-- Sugestoes de nomes parecidos (favoritos + mapa)
+local function Suggest(name)
+    local q = name:lower()
+    local prefix = q:sub(1, math.min(3, #q))
+    local out = {}
+    local function consider(n)
+        local l = n:lower()
+        if #out < 5 and (l:find(prefix, 1, true) or q:find(l, 1, true)) then out[#out + 1] = n end
+    end
+    if Features.Favorites then
+        for _, f in ipairs(Session.Favorites) do consider(f.Name) end
+    end
+    for _, n in ipairs(State.MapList) do consider(n) end
+    return out
+end
+
+local function NotifyNotFound(name)
+    local msg = 'O local "' .. name .. '" nao existe no mapa.'
+    local sug = Suggest(name)
+    if #sug > 0 then msg = msg .. "\nTalvez voce queira: " .. table.concat(sug, ", ") end
+    if Workspace.StreamingEnabled then
+        msg = msg .. "\n(Este jogo usa StreamingEnabled: locais distantes podem nao estar carregados no seu cliente.)"
+    end
+    Notify("err", "Local nao encontrado", msg, 7)
+end
+
+----------------------------------------------------------------------
+-- [6] POSICAO DE CHEGADA (calculada a partir do objeto real)
+----------------------------------------------------------------------
+-- Part: topo dela. Model: piso sob o centro (raycast) ou topo do bounding box.
+local function GetTargetCFrame(inst)
+    if not inst or not inst.Parent then
+        return nil, "o objeto nao existe mais (foi removido ou descarregado pelo StreamingEnabled)."
+    end
+    if inst:IsA("BasePart") then
+        return CFrame.new(inst.Position + Vector3.new(0, HalfHeight(inst) + CONFIG.StandOffset, 0))
+    end
+    if inst:IsA("Model") then
+        local ok, cf, size = pcall(function() return inst:GetBoundingBox() end)
+        if not ok or not cf or size.Magnitude < 0.001 then
+            local part = inst:FindFirstChildWhichIsA("BasePart", true)
+            if not part then
+                return nil, 'o modelo "' .. inst.Name .. '" nao tem partes carregadas (provavel StreamingEnabled).'
+            end
+            return CFrame.new(part.Position + Vector3.new(0, HalfHeight(part) + CONFIG.StandOffset, 0))
+        end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Include
+        params.FilterDescendantsInstances = { inst }
+        local hit = Workspace:Raycast(cf.Position, Vector3.new(0, -(size.Y / 2 + 2), 0), params)
+        if hit then
+            return CFrame.new(hit.Position + Vector3.new(0, CONFIG.StandOffset, 0))
+        end
+        return CFrame.new(cf.Position.X, cf.Position.Y + size.Y / 2 + CONFIG.StandOffset, cf.Position.Z)
+    end
+    return nil, "tipo de objeto nao suportado (" .. inst.ClassName .. ")."
+end
+
+----------------------------------------------------------------------
+-- [7] MOTOR DE TELEPORTE
+----------------------------------------------------------------------
+-- Retorna (true) ou (false, motivo). Motivo = nil quando so estava ocupado.
+local function DoTeleport(targetCF, keepRotation)
+    local char, hrp, hum = GetChar()
+    if not (char and hrp and hum) then
+        return false, "Seu personagem ainda nao carregou."
+    end
+    if hum.Health <= 0 then
+        return false, "Voce esta morto. Aguarde renascer para teleportar."
+    end
+    if hrp.Anchored then
+        return false, "O jogo ancorou seu personagem (cutscene, menu ou carregamento). Teleporte bloqueado pelo jogo."
+    end
+
+    local pos = targetCF.Position
+    if not IsFiniteVec(pos) then
+        return false, "O destino tem coordenadas invalidas."
+    end
+    if Features.SafeCheck and pos.Y <= Workspace.FallenPartsDestroyHeight + 25 then
+        return false, "O destino esta abaixo do limite do vazio (FallenPartsDestroyHeight). Voce morreria ao chegar."
+    end
+
+    local finalCF = targetCF
+    if keepRotation then finalCF = CFrame.new(pos) * hrp.CFrame.Rotation end
+
+    -- Mapas com StreamingEnabled: pede ao servidor para carregar a area de destino
+    if Workspace.StreamingEnabled then
+        pcall(function() LocalPlayer:RequestStreamAroundAsync(pos, CONFIG.StreamTimeout) end)
+        char, hrp, hum = GetChar()
+        if not (char and hrp and hum) or hum.Health <= 0 then
+            return false, "Seu personagem morreu ou renasceu enquanto o mapa carregava. Tente de novo."
+        end
+    end
+
+    if hum.SeatPart then
+        hum.Sit = false -- sai do assento antes de mover
+        task.wait(0.1)
+    end
+
+    char:PivotTo(finalCF)
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+
+    -- Confere se o jogo/servidor aceitou o teleporte
+    if Features.SafeCheck then
+        task.wait(CONFIG.VerifyDelay)
+        local c2, h2, hu2 = GetChar()
+        if not (c2 and h2 and hu2) or hu2.Health <= 0 then
+            return false, "Seu personagem morreu logo apos o teleporte (o jogo pode ter anti-teleporte ou o destino e perigoso)."
+        end
+        if (h2.Position - pos).Magnitude > CONFIG.VerifyTolerance then
+            return false, "O jogo devolveu seu personagem ao ponto anterior (anti-cheat ou validacao do servidor). Este teleporte e bloqueado por este jogo."
+        end
+    end
+    return true
+end
+
+local function TeleportCFrame(targetCF, keepRotation)
+    if State.Busy then return false, nil end
+    State.Busy = true
+    local ok, a, b = pcall(DoTeleport, targetCF, keepRotation)
+    State.Busy = false
+    if not ok then return false, "Erro interno: " .. tostring(a) end
+    return a, b
+end
+
+----------------------------------------------------------------------
+-- [8] SISTEMA DE SPAWN
+----------------------------------------------------------------------
+local function SpawnPartCFrame(part)
+    return CFrame.new(part.Position + Vector3.new(0, HalfHeight(part) + CONFIG.StandOffset, 0))
+end
+
+local function SetSpawn(cf, source, exact, forceOriginal)
+    State.SpawnCFrame, State.SpawnSource, State.SpawnExact = cf, source, exact
+    if forceOriginal or not State.OriginalSpawn then
+        State.OriginalSpawn = { CFrame = cf, Source = source, Exact = exact }
+    end
+end
+
+-- Descobre o spawn a partir do mapa: RespawnLocation > SpawnLocation (time/neutro)
+local function ResolveSpawnFromMap()
+    local okRL, rl = pcall(function() return LocalPlayer.RespawnLocation end)
+    if okRL and rl and rl:IsA("BasePart") and rl.Parent then
+        return SpawnPartCFrame(rl), 'RespawnLocation "' .. rl.Name .. '"'
+    end
+
+    local best, bestScore
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("SpawnLocation") and d.Enabled then
+            local score = 0.5 -- spawn de outro time (ultimo recurso)
+            if d.Neutral then
+                score = 1
+            elseif LocalPlayer.Team and d.TeamColor == LocalPlayer.TeamColor then
+                score = 2
+            end
+            if not bestScore or score > bestScore then best, bestScore = d, score end
+        end
+    end
+    if best then
+        return SpawnPartCFrame(best), 'SpawnLocation "' .. best.Name .. '"'
+    end
+    return nil
+end
+
+UpdateSpawnLabel = function()
+    if not SpawnLabel then return end
+    local text
+    if State.SpawnCFrame then
+        local p = State.SpawnCFrame.Position
+        text = string.format("Spawn: %s  (%d, %d, %d)", State.SpawnSource,
+            math.floor(p.X), math.floor(p.Y), math.floor(p.Z))
+    else
+        text = "Spawn: ainda nao detectado (renasca uma vez ou defina em Configuracoes)"
+    end
+    pcall(function() SpawnLabel:Set(text) end)
+end
+
+-- Chamado a cada renascimento: guarda a posicao REAL onde o jogo te colocou
+local function OnCharacterAdded(char)
+    local hrp = char:WaitForChild("HumanoidRootPart", 15)
+    if not hrp then return end
+    task.wait(0.4) -- deixa o jogo terminar de posicionar o personagem
+    if not State.Running or not hrp.Parent then return end
+    if State.SpawnCFrame and not Features.AutoSpawnUpdate then return end
+    if hrp.Position.Y <= Workspace.FallenPartsDestroyHeight + 25 then return end
+    SetSpawn(hrp.CFrame, "ultimo renascimento (posicao real)", true, false)
+    UpdateSpawnLabel()
+end
+
+local function DetectInitialSpawn()
+    local cf, source = ResolveSpawnFromMap()
+    if cf then SetSpawn(cf, source, false, true) end
+    UpdateSpawnLabel()
+end
+
+----------------------------------------------------------------------
+-- [9] FAVORITOS E HISTORICO (somente durante a sessao)
+----------------------------------------------------------------------
+local function FindFavoriteIndex(name)
+    local key = tostring(name or ""):lower()
+    for i, f in ipairs(Session.Favorites) do
+        if f.Name:lower() == key then return i end
+    end
+    return nil
+end
+
+local function FavoriteNames()
+    local t = {}
+    for _, f in ipairs(Session.Favorites) do t[#t + 1] = f.Name end
+    return t
+end
+
+local function AddFavorite(entry)
+    local idx = FindFavoriteIndex(entry.Name)
+    if idx then
+        Session.Favorites[idx] = entry
+    else
+        if #Session.Favorites >= CONFIG.FavoriteLimit then
+            return false, "Limite de " .. CONFIG.FavoriteLimit .. " favoritos atingido."
+        end
+        table.insert(Session.Favorites, entry)
+    end
+    RefreshFavoritesDropdown()
+    return true
+end
+
+local function PushHistory(dest)
+    if not Features.History then return end
+    local list = Session.History
+    for i = #list, 1, -1 do
+        if list[i].Name:lower() == dest.Name:lower() then table.remove(list, i) end
+    end
+    table.insert(list, 1, {
+        Name = dest.Name, Kind = dest.Kind, Query = dest.Query, Instance = dest.Instance,
+        CFrame = (dest.Kind == "position") and dest.CFrame or nil,
+    })
+    while #list > CONFIG.HistoryLimit do table.remove(list) end
+    RefreshHistoryDropdown()
+end
+
+----------------------------------------------------------------------
+-- [10] RESOLUCAO DE DESTINOS E ACOES DE TELEPORTE
+----------------------------------------------------------------------
+-- Converte uma entrada (spawn / posicao / mapa) em um destino pronto
+local function ResolveEntry(entry)
+    if entry.Kind == "spawn" then
+        if not State.SpawnCFrame then
+            return nil, "Nao foi possivel detectar o spawn deste jogo (ele nao usa SpawnLocation visivel). Renasca uma vez ou use Configuracoes > 'Definir spawn = minha posicao atual'."
+        end
+        return { Name = "Spawn", CFrame = State.SpawnCFrame, KeepRotation = not State.SpawnExact, Kind = "spawn" }
+    elseif entry.Kind == "position" then
+        return { Name = entry.Name, CFrame = entry.CFrame, KeepRotation = false, Kind = "position" }
+    elseif entry.Kind == "map" then
+        local inst = entry.Instance
+        if not (inst and inst.Parent) then
+            local matches = SearchMap(entry.Query or entry.Name)
+            inst = matches[1]
+        end
+        if not inst then
+            return nil, 'O local "' .. entry.Name .. '" nao existe mais neste servidor/mapa.'
+        end
+        local cf, why = GetTargetCFrame(inst)
+        if not cf then return nil, why end
+        return { Name = entry.Name, CFrame = cf, KeepRotation = true, Kind = "map",
+                 Instance = inst, Query = entry.Query or entry.Name }
+    end
+    return nil, "Destino invalido."
+end
+
+local function ExecuteTeleport(dest)
+    local ok, err = TeleportCFrame(dest.CFrame, dest.KeepRotation)
+    if ok then
+        local msg = "Destino: " .. dest.Name
+        if dest.Extra then msg = msg .. "\n" .. dest.Extra end
+        Notify("ok", "Teleporte concluido", msg)
+        PushHistory(dest)
+    elseif err then
+        Notify("err", "Teleporte nao realizado", err, 7)
+    end
+    return ok
+end
+
+local function TeleportToEntry(entry)
+    local dest, err = ResolveEntry(entry)
+    if not dest then
+        Notify("err", "Destino indisponivel", err, 7)
+        return false
+    end
+    return ExecuteTeleport(dest)
+end
+
+-- Botao flutuante (viaFloating = true) ou botao do menu (false)
+local function GoToSpawn(viaFloating)
+    if viaFloating then
+        if not Features.SpawnButton then return false end
+    elseif not Features.BackToSpawn then
+        Notify("err", "Funcao desativada", 'Ative "Botao Voltar ao Spawn" em Configuracoes.')
+        return false
+    end
+    local ok = TeleportToEntry({ Kind = "spawn" })
+    if viaFloating and SpawnBtn then
+        SpawnBtn.Pulse(ok and CONFIG.OkColor or CONFIG.ErrColor)
+    end
+    return ok
+end
+
+-- TP por Local: favoritos primeiro, depois busca no Workspace
+local function TeleportToName(rawName)
+    if not Features.LocationTP then
+        Notify("err", 'TP por Local desativado', 'Ligue a opcao "TP por Local" na aba Teleporte.')
+        return false
+    end
+    local name = Trim(rawName)
+    if name == "" then
+        Notify("err", "Nome vazio", "Digite o nome de um local do mapa.")
+        return false
+    end
+
+    if Features.Favorites then
+        local idx = FindFavoriteIndex(name)
+        if idx then return TeleportToEntry(Session.Favorites[idx]) end
+    end
+
+    local matches, mode = SearchMap(name)
+    if #matches == 0 then
+        NotifyNotFound(name)
+        return false
+    end
+    table.sort(matches, function(a, b) return a:GetFullName() < b:GetFullName() end)
+
+    -- varios objetos com o mesmo nome: cada toque vai para o proximo
+    local key = name:lower()
+    State.Cycle[key] = ((State.Cycle[key] or 0) % #matches) + 1
+    local pick = State.Cycle[key]
+    local inst = matches[pick]
+
+    local cf, why = GetTargetCFrame(inst)
+    if not cf then
+        Notify("err", "Teleporte nao realizado", why, 7)
+        return false
+    end
+
+    local extra
+    if mode == "partial" then extra = 'Correspondencia parcial: "' .. inst.Name .. '"' end
+    if #matches > 1 then
+        local info = string.format("%d locais com esse nome - indo ao %d/%d (toque de novo para o proximo)", #matches, pick, #matches)
+        extra = extra and (extra .. "\n" .. info) or info
+    end
+
+    return ExecuteTeleport({
+        Name = inst.Name, CFrame = cf, KeepRotation = true, Kind = "map",
+        Instance = inst, Query = inst.Name, Extra = extra,
+    })
+end
+
+-- Cadastro de favoritos
+local function RegisterCurrentPosition(alias)
+    if not Features.Favorites then
+        Notify("err", "Favoritos desativados", "Ligue 'Favoritos' em Configuracoes.")
+        return
+    end
+    alias = Trim(alias)
+    if alias == "" then
+        Notify("err", "Falta um nome", "Digite um apelido para o favorito.")
+        return
+    end
+    local _, hrp = GetChar()
+    if not hrp then
+        Notify("err", "Sem personagem", "Aguarde seu personagem carregar.")
+        return
+    end
+    local ok, why = AddFavorite({ Name = alias, Kind = "position", CFrame = hrp.CFrame })
+    if ok then Notify("ok", "Favorito salvo", 'Posicao atual salva como "' .. alias .. '".')
+    else Notify("err", "Nao foi possivel salvar", why) end
+end
+
+local function RegisterMapLocation(name)
+    if not Features.Favorites then
+        Notify("err", "Favoritos desativados", "Ligue 'Favoritos' em Configuracoes.")
+        return
+    end
+    name = Trim(name)
+    if name == "" then
+        Notify("err", "Nome vazio", "Digite o local na aba Teleporte antes de favoritar.")
+        return
+    end
+    local matches = SearchMap(name)
+    if #matches == 0 then NotifyNotFound(name) return end
+    local inst = matches[1]
+    local alias = Trim(State.TypedAlias)
+    if alias == "" then alias = inst.Name end
+    local ok, why = AddFavorite({ Name = alias, Kind = "map", Instance = inst, Query = inst.Name })
+    if ok then Notify("ok", "Favorito salvo", 'Local do mapa "' .. inst.Name .. '" salvo como "' .. alias .. '".')
+    else Notify("err", "Nao foi possivel salvar", why) end
+end
+
+----------------------------------------------------------------------
+-- [11] BOTAO FLUTUANTE REDONDO (arrastavel, com animacao, nao atrapalha controles)
+----------------------------------------------------------------------
+-- cfg: Id, Label, SubLabel, Size, DefaultPos (escala), OnClick, Accent
+local function CreateFloatingButton(cfg)
+    local obj = {}
+    local curSize = cfg.Size
+    local dragging, moved = false, false
+    local dragInput, dragStart, dragAccum, startPixels, pressClock
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = cfg.Id
+    gui.ResetOnSpawn = false      -- sobrevive a morte/renascimento
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 50
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Enabled = false
+    ProtectAndParent(gui)
+
+    -- "holder" e o que se move; so ele ocupa espaco na tela (botao pequeno)
+    local holder = Instance.new("Frame")
+    holder.Name = "Holder"
+    holder.BackgroundTransparency = 1
+    holder.Size = UDim2.fromOffset(curSize, curSize)
+    local saved = Session.ButtonPos[cfg.Id]
+    holder.Position = saved and UDim2.fromScale(saved[1], saved[2]) or cfg.DefaultPos
+    holder.Parent = gui
+
+    -- anel de pulso (animacao ao tocar)
+    local ring = Instance.new("Frame")
+    ring.AnchorPoint = Vector2.new(0.5, 0.5)
+    ring.Position = UDim2.fromScale(0.5, 0.5)
+    ring.Size = UDim2.fromScale(1, 1)
+    ring.BackgroundTransparency = 1
+    ring.Visible = false
+    ring.ZIndex = 1
+    ring.Parent = holder
+    Instance.new("UICorner", ring).CornerRadius = UDim.new(1, 0)
+    local ringStroke = Instance.new("UIStroke")
+    ringStroke.Thickness = 3
+    ringStroke.Color = cfg.Accent or CONFIG.Accent
+    ringStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    ringStroke.Parent = ring
+
+    -- botao redondo
+    local btn = Instance.new("TextButton")
+    btn.Name = "Btn"
+    btn.AnchorPoint = Vector2.new(0.5, 0.5)
+    btn.Position = UDim2.fromScale(0.5, 0.5)
+    btn.Size = UDim2.fromScale(1, 1)
+    btn.AutoButtonColor = false
+    btn.BackgroundColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.GothamBlack
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.RichText = true
+    btn.TextStrokeTransparency = 0.7
+    btn.ZIndex = 2
+    btn.Parent = holder
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+
+    local grad = Instance.new("UIGradient")
+    grad.Rotation = 45
+    grad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(168, 85, 247)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(24, 10, 44)),
+    })
+    grad.Parent = btn
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 3
+    stroke.Color = Color3.fromRGB(216, 180, 254)
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border -- contorno do botao, nao do texto
+    stroke.Parent = btn
+
+    local scale = Instance.new("UIScale")
+    scale.Parent = btn
+
+    local function ApplyText()
+        btn.TextSize = math.floor(curSize * (cfg.SubLabel and 0.32 or 0.34))
+        if cfg.SubLabel and cfg.SubLabel ~= "" then
+            btn.Text = string.format('%s<br/><font size="%d">%s</font>',
+                cfg.Label, math.max(8, math.floor(curSize * 0.15)), cfg.SubLabel)
+        else
+            btn.Text = cfg.Label
+        end
+    end
+    ApplyText()
+
+    -- posiciona em pixels, limitando a tela; guarda como escala (responsivo)
+    local function SetPixels(v)
+        local screen = ScreenSize()
+        local x = math.clamp(v.X, 0, math.max(0, screen.X - curSize))
+        local y = math.clamp(v.Y, 0, math.max(0, screen.Y - curSize))
+        holder.Position = UDim2.fromScale(x / screen.X, y / screen.Y)
+    end
+
+    local function Reclamp()
+        local screen = ScreenSize()
+        SetPixels(Vector2.new(holder.Position.X.Scale * screen.X, holder.Position.Y.Scale * screen.Y))
+    end
+
+    local function Press(down)
+        local info = down
+            and TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+            or TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+        TweenService:Create(scale, info, { Scale = down and 0.86 or 1 }):Play()
+        TweenService:Create(stroke, TweenInfo.new(0.12), { Thickness = down and 5 or 3 }):Play()
+    end
+
+    function obj.Pulse(color)
+        ringStroke.Color = color or cfg.Accent or CONFIG.Accent
+        ring.Size = UDim2.fromScale(1, 1)
+        ringStroke.Transparency = 0.15
+        ring.Visible = true
+        local ti = TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        TweenService:Create(ring, ti, { Size = UDim2.fromScale(2, 2) }):Play()
+        local t = TweenService:Create(ringStroke, ti, { Transparency = 1 })
+        t.Completed:Connect(function() ring.Visible = false end)
+        t:Play()
+    end
+
+    function obj.SetVisible(v)
+        gui.Enabled = v and true or false
+        if not v then dragging = false end
+        if v then task.defer(Reclamp) end
+    end
+
+    function obj.SetSize(px)
+        curSize = px
+        holder.Size = UDim2.fromOffset(px, px)
+        ApplyText()
+        Reclamp()
+    end
+
+    function obj.SetOpacity(a) -- a: 0.3 a 1
+        btn.BackgroundTransparency = 1 - a
+        btn.TextTransparency = (1 - a) * 0.5
+        stroke.Transparency = (1 - a) * 0.8
+    end
+
+    function obj.ResetPosition()
+        Session.ButtonPos[cfg.Id] = nil
+        holder.Position = cfg.DefaultPos
+        Reclamp()
+    end
+
+    function obj.Destroy()
+        pcall(function() gui:Destroy() end)
+    end
+
+    -- Entrada: toque/clique no proprio botao inicia o gesto
+    btn.InputBegan:Connect(function(input)
+        local t = input.UserInputType
+        if t ~= Enum.UserInputType.Touch and t ~= Enum.UserInputType.MouseButton1 then return end
+        if dragging then return end -- ignora um segundo dedo
+        dragging, moved = true, false
+        dragInput = input
+        dragStart = Vector2.new(input.Position.X, input.Position.Y)
+        dragAccum = Vector2.zero
+        local screen = ScreenSize()
+        startPixels = Vector2.new(holder.Position.X.Scale * screen.X, holder.Position.Y.Scale * screen.Y)
+        pressClock = os.clock()
+        Press(true)
+    end)
+
+    -- Movimento: so reage ao MESMO dedo que tocou o botao
+    -- (assim o joystick e o botao de pulo do Roblox nao interferem)
+    Connect(UserInputService.InputChanged, function(input)
+        if not dragging or not dragInput then return end
+        local sameTouch = (input == dragInput)
+        local mouseMove = dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseMovement
+        if not (sameTouch or mouseMove) then return end
+
+        if sameTouch then
+            dragAccum = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+        else
+            dragAccum = dragAccum + Vector2.new(input.Delta.X, input.Delta.Y)
+        end
+        if not moved and dragAccum.Magnitude >= CONFIG.DragThreshold then moved = true end
+        if moved then SetPixels(startPixels + dragAccum) end
+    end)
+
+    -- Fim do gesto: arrastou = so salva a posicao; toque curto = clique
+    Connect(UserInputService.InputEnded, function(input)
+        if not dragging or not dragInput then return end
+        local same = (input == dragInput)
+            or (dragInput.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseButton1)
+        if not same then return end
+        dragging = false
+        Press(false)
+        if moved then
+            Session.ButtonPos[cfg.Id] = { holder.Position.X.Scale, holder.Position.Y.Scale }
+        elseif input.UserInputState ~= Enum.UserInputState.Cancel and (os.clock() - pressClock) < 0.9 then
+            obj.Pulse()
+            if cfg.OnClick then task.spawn(cfg.OnClick) end
+        end
+    end)
+
+    -- Reajusta se a tela girar / mudar de tamanho
+    pcall(function()
+        local cam = Workspace.CurrentCamera
+        if cam then Connect(cam:GetPropertyChangedSignal("ViewportSize"), Reclamp) end
+    end)
+
+    return obj
+end
+
+-- Tamanho padrao proporcional a tela (responsivo para Android)
+local function DefaultButtonSize()
+    local s = ScreenSize()
+    return math.clamp(math.floor(math.min(s.X, s.Y) * 0.13), 52, 80)
+end
+
+-- Fica a direita, no meio da altura: longe do joystick e do botao de pulo
+SpawnBtn = CreateFloatingButton({
+    Id = "TPHub_SpawnButton", Label = "TP", SubLabel = "SPAWN",
+    Size = DefaultButtonSize(), DefaultPos = UDim2.fromScale(0.86, 0.36),
+    OnClick = function() GoToSpawn(true) end,
+})
+
+-- Mini botao para reabrir a interface depois de esconder
+RestoreBtn = CreateFloatingButton({
+    Id = "TPHub_RestoreUI", Label = "UI", SubLabel = "",
+    Size = 46, DefaultPos = UDim2.fromScale(0.47, 0.12),
+    OnClick = function()
+        State.HiddenByScript = false
+        pcall(function() Rayfield:SetVisibility(true) end)
+        RestoreBtn.SetVisible(false)
+    end,
+})
+
+local function HideUI()
+    State.HiddenByScript = true
+    pcall(function() Rayfield:SetVisibility(false) end)
+    RestoreBtn.SetVisible(Features.RestoreButton)
+    Notify("ok", "Interface escondida", 'Toque no botao "UI" para reabrir (PC: tecla K).')
+end
+
+----------------------------------------------------------------------
+-- [12] INTERFACE RAYFIELD (abas: Teleporte, Favoritos, Configuracoes)
+----------------------------------------------------------------------
+local function LoadRayfield()
+    local ok, lib = pcall(function()
+        return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+    end)
+    if ok and type(lib) == "table" then return lib end
+    warn("[TP Hub] Falha ao carregar o Rayfield: " .. tostring(lib))
+    return nil
+end
+
+Rayfield = LoadRayfield()
+if not Rayfield then
+    SpawnBtn.Destroy()
+    RestoreBtn.Destroy()
+    return
+end
+
+local WindowSettings = {
+    Name = "TP Hub  |  Roxo & Preto",
+    Icon = 0,
+    LoadingTitle = "TP Hub",
+    LoadingSubtitle = "Teleporte seguro - Delta Mobile",
+    ShowText = "TP Hub",              -- texto do botao de reabrir no celular
+    Theme = PurpleTheme,
+    ToggleUIKeybind = "K",
+    DisableRayfieldPrompts = true,
+    DisableBuildWarnings = true,
+    ConfigurationSaving = { Enabled = false }, -- favoritos sao so da sessao
+    Discord = { Enabled = false },
+    KeySystem = false,
+}
+
+local okWin, win = pcall(function() return Rayfield:CreateWindow(WindowSettings) end)
+if not okWin or not win then
+    -- versao antiga do Rayfield sem tema customizado: usa o tema roxo nativo
+    WindowSettings.Theme = "Amethyst"
+    win = Rayfield:CreateWindow(WindowSettings)
+end
+Window = win
+
+local function MakeTab(name, icon)
+    local ok, tab = pcall(function() return Window:CreateTab(name, icon) end)
+    if ok and tab then return tab end
+    return Window:CreateTab(name)
+end
+
+local TabTP  = MakeTab("Teleporte", "map-pin")
+local TabFav = MakeTab("Favoritos", "star")
+local TabCfg = MakeTab("Configuracoes", "settings")
+
+-- ===================== ABA: TELEPORTE =====================
+TabTP:CreateSection("TP para Spawn")
+
+TabTP:CreateToggle({
+    Name = "TP para Spawn",
+    CurrentValue = false,
+    Flag = "TPH_SpawnToggle",
+    Callback = function(v)
+        if v == Features.SpawnButton then return end
+        Features.SpawnButton = v
+        SpawnBtn.SetVisible(v)               -- mostra/esconde o botao flutuante
+        if v then
+            if State.SpawnCFrame then
+                Notify("ok", "TP para Spawn ativado", "Botao flutuante visivel. Arraste para posicionar; toque para teleportar.")
+            else
+                Notify("err", "Spawn ainda nao detectado", "O botao foi ativado, mas o spawn so sera conhecido apos renascer (ou defina em Configuracoes).", 7)
+            end
+        else
+            Notify("ok", "TP para Spawn desativado", "Botao flutuante ocultado.")
+        end
+    end,
+})
+
+TabTP:CreateButton({
+    Name = "Voltar ao Spawn",
+    Callback = function() GoToSpawn(false) end,
+})
+
+SpawnLabel = TabTP:CreateLabel("Spawn: detectando...")
+
+TabTP:CreateSection("TP por Local")
+
+TabTP:CreateToggle({
+    Name = "TP por Local",
+    CurrentValue = false,
+    Flag = "TPH_LocationToggle",
+    Callback = function(v)
+        if v == Features.LocationTP then return end
+        Features.LocationTP = v
+        Notify("ok", v and "TP por Local ativado" or "TP por Local desativado",
+            v and "Digite o nome do local e toque em Teleportar." or "A busca por nome foi desligada.")
+    end,
+})
+
+InputLocation = TabTP:CreateInput({
+    Name = "Nome do local",
+    CurrentValue = "",
+    PlaceholderText = "Ex.: Loja, Spawn, Castelo...",
+    RemoveTextAfterFocusLost = false,
+    Flag = "TPH_LocationInput",
+    Callback = function(text) State.TypedLocation = tostring(text or "") end,
+})
+
+TabTP:CreateButton({
+    Name = "Teleportar",
+    Callback = function() TeleportToName(State.TypedLocation) end,
+})
+
+DropMap = TabTP:CreateDropdown({
+    Name = "Locais detectados no mapa",
+    Options = {},
+    CurrentOption = { CONFIG.Placeholder },
+    MultipleOptions = false,
+    Flag = "TPH_MapDropdown",
+    Callback = function(opt)
+        local v = FirstOption(opt)
+        if not v or v == CONFIG.Placeholder then return end
+        State.TypedLocation = v
+        if InputLocation then pcall(function() InputLocation:Set(v) end) end
+    end,
+})
+
+MapInfoLabel = TabTP:CreateLabel("Mapa: varrendo locais...")
+
+TabTP:CreateButton({
+    Name = "Reescanear mapa",
+    Callback = function()
+        task.spawn(function()
+            ScanMap()
+            RefreshMapDropdown()
+            Notify("ok", "Mapa reescaneado", string.format("%d locais com nome encontrados.", State.MapTotal))
+        end)
+    end,
+})
+
+RefreshMapDropdown = function()
+    RefreshDropdown(DropMap, State.MapList)
+    if MapInfoLabel then
+        local txt = string.format("Mapa: %d locais detectados (exibindo %d). Voce pode digitar qualquer nome existente.",
+            State.MapTotal, #State.MapList)
+        pcall(function() MapInfoLabel:Set(txt) end)
+    end
+end
+
+-- ===================== ABA: FAVORITOS =====================
+TabFav:CreateSection("Cadastrar destino")
+
+TabFav:CreateInput({
+    Name = "Apelido do favorito",
+    CurrentValue = "",
+    PlaceholderText = "Ex.: Meu esconderijo",
+    RemoveTextAfterFocusLost = false,
+    Flag = "TPH_AliasInput",
+    Callback = function(text) State.TypedAlias = tostring(text or "") end,
+})
+
+TabFav:CreateButton({
+    Name = "Salvar minha posicao atual",
+    Callback = function() RegisterCurrentPosition(State.TypedAlias) end,
+})
+
+TabFav:CreateButton({
+    Name = "Favoritar local digitado (aba Teleporte)",
+    Callback = function() RegisterMapLocation(State.TypedLocation) end,
+})
+
+TabFav:CreateSection("Meus destinos")
+
+DropFav = TabFav:CreateDropdown({
+    Name = "Favoritos da sessao",
+    Options = FavoriteNames(),
+    CurrentOption = { CONFIG.Placeholder },
+    MultipleOptions = false,
+    Flag = "TPH_FavDropdown",
+    Callback = function(opt)
+        local v = FirstOption(opt)
+        if v and v ~= CONFIG.Placeholder then State.SelectedFavorite = v else State.SelectedFavorite = nil end
+    end,
+})
+
+TabFav:CreateButton({
+    Name = "Teleportar ao favorito selecionado",
+    Callback = function()
+        if not Features.Favorites then
+            Notify("err", "Favoritos desativados", "Ligue 'Favoritos' em Configuracoes.")
+            return
+        end
+        local idx = State.SelectedFavorite and FindFavoriteIndex(State.SelectedFavorite)
+        if not idx then
+            Notify("err", "Nenhum favorito selecionado", "Escolha um favorito na lista.")
+            return
+        end
+        TeleportToEntry(Session.Favorites[idx])
+    end,
+})
+
+TabFav:CreateButton({
+    Name = "Remover favorito selecionado",
+    Callback = function()
+        local idx = State.SelectedFavorite and FindFavoriteIndex(State.SelectedFavorite)
+        if not idx then
+            Notify("err", "Nenhum favorito selecionado", "Escolha um favorito na lista.")
+            return
+        end
+        local name = Session.Favorites[idx].Name
+        table.remove(Session.Favorites, idx)
+        State.SelectedFavorite = nil
+        RefreshFavoritesDropdown()
+        Notify("ok", "Favorito removido", '"' .. name .. '" foi removido.')
+    end,
+})
+
+RefreshFavoritesDropdown = function()
+    RefreshDropdown(DropFav, FavoriteNames())
+    State.SelectedFavorite = nil
+    ResetDropdown(DropFav)
+end
+
+TabFav:CreateSection("Historico (ultimos 10)")
+
+DropHist = TabFav:CreateDropdown({
+    Name = "Ultimos locais usados",
+    Options = {},
+    CurrentOption = { CONFIG.Placeholder },
+    MultipleOptions = false,
+    Flag = "TPH_HistDropdown",
+    Callback = function(opt)
+        local v = FirstOption(opt)
+        State.SelectedHistory = v and HistoryLabelMap[v] or nil
+    end,
+})
+
+TabFav:CreateButton({
+    Name = "Teleportar ao item do historico",
+    Callback = function()
+        if not State.SelectedHistory then
+            Notify("err", "Nenhum item selecionado", "Escolha um local na lista do historico.")
+            return
+        end
+        TeleportToEntry(State.SelectedHistory)
+    end,
+})
+
+TabFav:CreateButton({
+    Name = "Limpar historico",
+    Callback = function()
+        Session.History = {}
+        RefreshHistoryDropdown()
+        Notify("ok", "Historico limpo", "Nenhum destino salvo no historico.")
+    end,
+})
+
+RefreshHistoryDropdown = function()
+    HistoryLabelMap = {}
+    local labels = {}
+    for i, e in ipairs(Session.History) do
+        local label = string.format("%d. %s", i, e.Name)
+        labels[#labels + 1] = label
+        HistoryLabelMap[label] = e
+    end
+    RefreshDropdown(DropHist, labels)
+    State.SelectedHistory = nil
+    ResetDropdown(DropHist)
+end
+
+-- ===================== ABA: CONFIGURACOES =====================
+TabCfg:CreateSection("Interface")
+
+TabCfg:CreateButton({
+    Name = "Esconder interface",
+    Callback = HideUI,
+})
+
+TabCfg:CreateParagraph({
+    Title = "Como reabrir",
+    Content = 'Toque no mini botao "UI" (arrastavel). No PC, use a tecla K.',
+})
+
+TabCfg:CreateSection("Botao flutuante")
+
+TabCfg:CreateSlider({
+    Name = "Tamanho do botao",
+    Range = { 44, 110 },
+    Increment = 2,
+    Suffix = " px",
+    CurrentValue = DefaultButtonSize(),
+    Flag = "TPH_BtnSize",
+    Callback = function(v) SpawnBtn.SetSize(v) end,
+})
+
+TabCfg:CreateSlider({
+    Name = "Opacidade do botao",
+    Range = { 30, 100 },
+    Increment = 5,
+    Suffix = " %",
+    CurrentValue = 100,
+    Flag = "TPH_BtnOpacity",
+    Callback = function(v) SpawnBtn.SetOpacity(v / 100) end,
+})
+
+TabCfg:CreateButton({
+    Name = "Resetar posicao do botao",
+    Callback = function()
+        SpawnBtn.ResetPosition()
+        Notify("ok", "Posicao resetada", "O botao voltou para o lado direito da tela.")
+    end,
+})
+
+TabCfg:CreateSection("Funcoes (liga/desliga individual)")
+
+local function FeatureToggle(name, key)
+    TabCfg:CreateToggle({
+        Name = name,
+        CurrentValue = Features[key],
+        Flag = "TPH_F_" .. key,
+        Callback = function(v) Features[key] = v end,
+    })
+end
+
+FeatureToggle('Botao "Voltar ao Spawn"', "BackToSpawn")
+FeatureToggle("Favoritos", "Favorites")
+FeatureToggle("Historico de locais", "History")
+FeatureToggle("Atualizar spawn ao renascer", "AutoSpawnUpdate")
+FeatureToggle("Busca aproximada (nome parcial)", "PartialSearch")
+FeatureToggle("Verificacao de seguranca do teleporte", "SafeCheck")
+FeatureToggle("Notificacoes de sucesso", "NotifySuccess")
+FeatureToggle("Notificacoes de erro", "NotifyError")
+FeatureToggle('Mini botao "UI" ao esconder', "RestoreButton")
+
+TabCfg:CreateSection("Spawn")
+
+TabCfg:CreateButton({
+    Name = "Redetectar spawn pelo mapa",
+    Callback = function()
+        local cf, source = ResolveSpawnFromMap()
+        if cf then
+            SetSpawn(cf, source, false, false)
+            UpdateSpawnLabel()
+            Notify("ok", "Spawn redetectado", source)
+        else
+            Notify("err", "Spawn nao encontrado", "O mapa nao tem SpawnLocation/RespawnLocation acessivel. Renasca uma vez ou use 'Definir spawn = minha posicao atual'.", 7)
+        end
+    end,
+})
+
+TabCfg:CreateButton({
+    Name = "Definir spawn = minha posicao atual",
+    Callback = function()
+        local _, hrp = GetChar()
+        if not hrp then
+            Notify("err", "Sem personagem", "Aguarde seu personagem carregar.")
+            return
+        end
+        SetSpawn(hrp.CFrame, "definido manualmente", true, false)
+        UpdateSpawnLabel()
+        Notify("ok", "Spawn definido", "Sua posicao atual agora e o spawn do script.")
+    end,
+})
+
+TabCfg:CreateButton({
+    Name = "Restaurar spawn original",
+    Callback = function()
+        local o = State.OriginalSpawn
+        if not o then
+            Notify("err", "Sem spawn original", "Nenhum spawn foi detectado ainda.")
+            return
+        end
+        SetSpawn(o.CFrame, o.Source .. " (original)", o.Exact, false)
+        UpdateSpawnLabel()
+        Notify("ok", "Spawn restaurado", "Usando o primeiro spawn detectado nesta partida.")
+    end,
+})
+
+TabCfg:CreateSection("Limitacoes do jogo")
+
+TabCfg:CreateParagraph({
+    Title = "Quando o teleporte pode falhar",
+    Content = "- Anti-cheat/servidor pode devolver seu personagem; o script detecta e avisa.\n"
+        .. "- StreamingEnabled: so existem no seu cliente as partes proximas; locais distantes podem nao ser achados.\n"
+        .. "- Personagem morto ou ancorado (cutscene/menu): teleporte indisponivel.\n"
+        .. "- Os destinos vem do Workspace do jogo; nenhuma coordenada e inventada.\n"
+        .. "- Jogos com spawn customizado: o spawn e capturado ao renascer.",
+})
+
+TabCfg:CreateSection("Script")
+
+local function DestroyAll()
+    State.Running = false
+    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
+    if SpawnBtn then SpawnBtn.Destroy() end
+    if RestoreBtn then RestoreBtn.Destroy() end
+    if Rayfield then pcall(function() Rayfield:Destroy() end) end
+    ENV.__TPHUB = nil
+end
+
+TabCfg:CreateButton({
+    Name = "Fechar e remover o script",
+    Callback = DestroyAll,
+})
+
+----------------------------------------------------------------------
+-- [13] INICIALIZACAO
+----------------------------------------------------------------------
+ENV.__TPHUB = { Destroy = DestroyAll }
+
+-- Renascimento: atualiza o spawn automaticamente
+Connect(LocalPlayer.CharacterAdded, function(char)
+    task.spawn(OnCharacterAdded, char)
+end)
+
+-- Checkpoints: se o jogo trocar o RespawnLocation, acompanha
+pcall(function()
+    Connect(LocalPlayer:GetPropertyChangedSignal("RespawnLocation"), function()
+        if not Features.AutoSpawnUpdate then return end
+        local rl = LocalPlayer.RespawnLocation
+        if rl and rl.Parent and rl:IsA("BasePart") then
+            SetSpawn(SpawnPartCFrame(rl), 'RespawnLocation "' .. rl.Name .. '"', false, false)
+            UpdateSpawnLabel()
+        end
+    end)
+end)
+
+-- Detecta o spawn atual e varre o mapa sem travar a interface
+task.spawn(function()
+    if LocalPlayer.Character then DetectInitialSpawn() end
+    ScanMap()
+    RefreshMapDropdown()
+    RefreshFavoritesDropdown()
+    RefreshHistoryDropdown()
+    UpdateSpawnLabel()
+end)
+
+-- Vigia: esconde o mini botao "UI" se a interface voltar por outro meio (tecla K)
+task.spawn(function()
+    while State.Running do
+        task.wait(0.4)
+        if State.HiddenByScript then
+            local ok, visible = pcall(function() return Rayfield:IsVisible() end)
+            if ok and visible then
+                State.HiddenByScript = false
+            end
+        end
+        RestoreBtn.SetVisible(State.HiddenByScript and Features.RestoreButton)
+    end
+end)
+
+Notify("ok", "TP Hub carregado", "Ative 'TP para Spawn' ou 'TP por Local' na aba Teleporte.")
