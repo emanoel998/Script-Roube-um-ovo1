@@ -1,0 +1,1512 @@
+--[[
+====================================================================
+  STEAL AN EGG TP HUB | Rayfield UI | Tema Roxo e Preto
+  Compativel com Delta Executor (Mobile / Android)
+====================================================================
+
+  IMPORTANTE
+  - Feito para o jogo Steal an Egg (Roube um Ovo).
+  - NENHUMA coordenada fixa e usada.
+  - NENHUM destino e inventado.
+  - As areas sao detectadas no Workspace do jogo atual.
+  - Se uma area de evento/especial/secreta nao existir no mapa,
+    ela simplesmente NAO aparece na lista.
+
+  RECURSOS
+  1) Aba Teleportes: lista automatica de areas detectadas + TP por nome.
+  2) TP para Spawn: botao flutuante redondo, arrastavel e animado.
+  3) Aba Favoritos: salvar/remover destinos da sessao.
+  4) Aba Historico: ultimos teleportes solicitados.
+  5) Aba Configuracoes: esconder UI, tamanho/opacidade do botao,
+     liga/desliga individual, spawn manual e reescaneamento.
+]]
+
+----------------------------------------------------------------------
+-- [1] SERVICOS, AMBIENTE E LIMPEZA
+----------------------------------------------------------------------
+local Players          = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService     = game:GetService("TweenService")
+local CoreGui          = game:GetService("CoreGui")
+local Workspace        = game:GetService("Workspace")
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait()
+    LocalPlayer = Players.LocalPlayer
+end
+
+-- getgenv() sobrevive a re-execucoes e guarda favoritos/historico da sessao
+local ENV = (getgenv and getgenv()) or _G
+if ENV.__SAE_TPHUB and ENV.__SAE_TPHUB.Destroy then
+    pcall(ENV.__SAE_TPHUB.Destroy)
+end
+
+ENV.__SAE_TPHUB_SESSIONS = ENV.__SAE_TPHUB_SESSIONS or {}
+local Session = ENV.__SAE_TPHUB_SESSIONS[game.PlaceId]
+if not Session then
+    Session = { Favorites = {}, History = {}, ButtonPos = {} }
+    ENV.__SAE_TPHUB_SESSIONS[game.PlaceId] = Session
+end
+
+----------------------------------------------------------------------
+-- [2] CONFIGURACAO, TEMA E ESTADO
+----------------------------------------------------------------------
+local CONFIG = {
+    HistoryLimit    = 10,
+    FavoriteLimit   = 50,
+    StandOffset     = 4,
+    VerifyDelay     = 1.2, -- da tempo para o jogo concluir a sincronizacao
+    VerifyTolerance = 30,
+    MaxTeleportDistance = 500, -- evita destinos muito distantes que o servidor costuma rejeitar
+    GroundCheckUp = 100,
+    GroundCheckDown = 300,
+    DragThreshold   = 10,
+    DropdownCap     = 120,
+    MaxDepth        = 3,
+    StreamTimeout   = 8,   -- aguarda mais tempo pelo carregamento de regioes distantes
+    Placeholder     = "Selecione...",
+    NotifyImage     = 4483362458,
+    OkColor         = Color3.fromRGB(74, 222, 128),
+    ErrColor        = Color3.fromRGB(248, 113, 113),
+    Accent          = Color3.fromRGB(192, 132, 252),
+}
+
+local PurpleTheme = {
+    TextColor = Color3.fromRGB(245, 238, 255),
+    Background = Color3.fromRGB(10, 7, 16),
+    Topbar = Color3.fromRGB(20, 12, 34),
+    Shadow = Color3.fromRGB(0, 0, 0),
+    NotificationBackground = Color3.fromRGB(14, 9, 24),
+    NotificationActionsBackground = Color3.fromRGB(168, 85, 247),
+    TabBackground = Color3.fromRGB(26, 16, 44),
+    TabStroke = Color3.fromRGB(88, 40, 150),
+    TabBackgroundSelected = Color3.fromRGB(147, 51, 234),
+    TabTextColor = Color3.fromRGB(214, 190, 245),
+    SelectedTabTextColor = Color3.fromRGB(255, 255, 255),
+    ElementBackground = Color3.fromRGB(20, 13, 33),
+    ElementBackgroundHover = Color3.fromRGB(30, 19, 50),
+    SecondaryElementBackground = Color3.fromRGB(14, 9, 24),
+    ElementStroke = Color3.fromRGB(70, 36, 115),
+    SecondaryElementStroke = Color3.fromRGB(50, 26, 82),
+    SliderBackground = Color3.fromRGB(88, 40, 150),
+    SliderProgress = Color3.fromRGB(168, 85, 247),
+    SliderStroke = Color3.fromRGB(192, 132, 252),
+    ToggleBackground = Color3.fromRGB(16, 10, 28),
+    ToggleEnabled = Color3.fromRGB(168, 85, 247),
+    ToggleDisabled = Color3.fromRGB(80, 70, 100),
+    ToggleEnabledStroke = Color3.fromRGB(196, 140, 255),
+    ToggleDisabledStroke = Color3.fromRGB(110, 100, 130),
+    ToggleEnabledOuterStroke = Color3.fromRGB(100, 50, 170),
+    ToggleDisabledOuterStroke = Color3.fromRGB(50, 40, 70),
+    DropdownSelected = Color3.fromRGB(40, 24, 66),
+    DropdownUnselected = Color3.fromRGB(22, 14, 38),
+    InputBackground = Color3.fromRGB(16, 10, 28),
+    InputStroke = Color3.fromRGB(100, 50, 170),
+    PlaceholderColor = Color3.fromRGB(150, 130, 180),
+}
+
+-- Liga/desliga individual de cada funcao
+local Features = {
+    SpawnButton     = false,
+    AreaList        = true,
+    LocationTP      = false,
+    BackToSpawn     = true,
+    Favorites       = true,
+    History         = true,
+    AutoSpawnUpdate = true,
+    PartialSearch   = true,
+    SafeCheck       = true,
+    NotifySuccess   = true,
+    NotifyError     = true,
+    RestoreButton   = true,
+    AutoRescan      = true,
+}
+
+local State = {
+    Running = true,
+    SpawnCFrame = nil,
+    SpawnSource = "nao detectado",
+    SpawnExact = false,
+    OriginalSpawn = nil,
+    TypedLocation = "",
+    TypedAlias = "",
+    SelectedArea = nil,
+    SelectedFavorite = nil,
+    SelectedHistory = nil,
+    Areas = {},          -- lista detectada: {Name, Category, Instance}
+    AreaTotal = 0,
+    Cycle = {},
+    Busy = false,
+    HiddenByScript = false,
+}
+
+local Connections = {}
+local function Connect(signal, fn)
+    local c = signal:Connect(fn)
+    table.insert(Connections, c)
+    return c
+end
+
+local Rayfield, Window
+local SpawnBtn, RestoreBtn
+local SpawnLabel, MapInfoLabel, InputLocation
+local DropAreas, DropFav, DropHist
+local HistoryLabelMap = {}
+local function noop() end
+local RefreshAreasDropdown, RefreshFavoritesDropdown, RefreshHistoryDropdown = noop, noop, noop
+local UpdateSpawnLabel = noop
+
+----------------------------------------------------------------------
+-- [3] UTILITARIOS
+----------------------------------------------------------------------
+local function Trim(s)
+    s = tostring(s or "")
+    s = s:gsub("^%s+", "")
+    s = s:gsub("%s+$", "")
+    return s
+end
+
+local function FirstOption(v)
+    if type(v) == "table" then return v[1] end
+    return v
+end
+
+local function IsFiniteVec(v)
+    local function ok(n) return n == n and n > -1e7 and n < 1e7 end
+    return ok(v.X) and ok(v.Y) and ok(v.Z)
+end
+
+local function HalfHeight(part)
+    local cf, s = part.CFrame, part.Size
+    return (math.abs(cf.UpVector.Y) * s.Y
+          + math.abs(cf.RightVector.Y) * s.X
+          + math.abs(cf.LookVector.Y) * s.Z) / 2
+end
+
+local function GetChar()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    return char, char:FindFirstChild("HumanoidRootPart"), char:FindFirstChildOfClass("Humanoid")
+end
+
+local function ScreenSize()
+    local cam = Workspace.CurrentCamera
+    return (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+end
+
+local function ProtectAndParent(gui)
+    pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+    local ok = pcall(function() gui.Parent = (gethui and gethui()) or CoreGui end)
+    if not ok or not gui.Parent then
+        gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    end
+end
+
+local function RefreshDropdown(dd, options)
+    if dd then pcall(function() dd:Refresh(options) end) end
+end
+
+local function ResetDropdown(dd)
+    if dd then pcall(function() dd:Set({ CONFIG.Placeholder }) end) end
+end
+
+----------------------------------------------------------------------
+-- [4] NOTIFICACOES
+----------------------------------------------------------------------
+local function Notify(kind, title, content, duration)
+    if kind == "ok" and not Features.NotifySuccess then return end
+    if kind == "err" and not Features.NotifyError then return end
+    if kind == "err" then warn("[SAE TP Hub] " .. title .. ": " .. tostring(content)) end
+    if not Rayfield then return end
+    pcall(function()
+        Rayfield:Notify({
+            Title = (kind == "ok" and "[OK] " or "[ERRO] ") .. title,
+            Content = content,
+            Duration = duration or 4.5,
+            Image = CONFIG.NotifyImage,
+        })
+    end)
+end
+
+----------------------------------------------------------------------
+-- [5] DETECCAO DE AREAS DO STEAL AN EGG
+----------------------------------------------------------------------
+-- Categorias baseadas em palavras que podem aparecer no nome do objeto.
+-- Nada e criado: se o objeto nao existir, a categoria nao aparece.
+local CATEGORIES = {
+    { Id = "spawn",    Label = "Spawn / Base",        Words = { "spawn", "base", "inicio", "start", "lobby" } },
+    { Id = "main",     Label = "Areas principais",    Words = { "area", "zona", "zone", "regiao", "region", "mapa", "map", "mundo", "world", "island", "ilha" } },
+    { Id = "event",    Label = "Areas de evento",     Words = { "evento", "event", "season", "temporada", "christmas", "halloween", "easter", "pascoa" } },
+    { Id = "special",  Label = "Regioes especiais",   Words = { "especial", "special", "vip", "premium", "exclusivo", "exclusive", "bonus", "bonus" } },
+    { Id = "secret",   Label = "Locais secretos",     Words = { "secreto", "secret", "oculto", "hidden", "escondido", "vault", "cofre" } },
+    { Id = "egg",      Label = "Ovos / Steal an Egg", Words = { "ovo", "egg", "roube", "steal", "chocadeira", "hatch", "incubadora" } },
+    { Id = "shop",     Label = "Loja / Itens",        Words = { "loja", "shop", "store", "item", "mercado", "market" } },
+    { Id = "other",    Label = "Outros locais detectados", Words = {} },
+}
+
+local GENERIC_NAMES = {
+    part = true, meshpart = true, union = true, unionoperation = true,
+    wedge = true, wedgepart = true, cornerwedgepart = true, trusspart = true,
+    handle = true, model = true, folder = true, terrain = true, camera = true,
+    workspace = true, world = true, map = true, mapa = true,
+}
+
+local function CategoryOf(name)
+    local n = name:lower()
+    for _, cat in ipairs(CATEGORIES) do
+        for _, w in ipairs(cat.Words) do
+            if n:find(w, 1, true) then return cat end
+        end
+    end
+    return CATEGORIES[#CATEGORIES]
+end
+
+local function CollectPlayerCharacters()
+    local list = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Character then list[#list + 1] = p.Character end
+    end
+    return list
+end
+
+local function BelongsToPlayer(inst, chars)
+    for _, c in ipairs(chars) do
+        if inst == c or inst:IsDescendantOf(c) then return true end
+    end
+    return false
+end
+
+-- Busca por nome em todo o Workspace (usada pelo TP por nome)
+local function SearchMap(query)
+    local q = query:lower()
+    local exact, partial = {}, {}
+    local chars = CollectPlayerCharacters()
+    local n = 0
+    for _, inst in ipairs(Workspace:GetDescendants()) do
+        n = n + 1
+        if n % 4000 == 0 then task.wait() end
+        if (inst:IsA("BasePart") or inst:IsA("Model")) and not inst:IsA("Terrain") then
+            local nm = inst.Name:lower()
+            if nm == q then
+                if #exact < 300 and not BelongsToPlayer(inst, chars) then exact[#exact + 1] = inst end
+            elseif Features.PartialSearch and #partial < 150 and nm:find(q, 1, true) then
+                if not BelongsToPlayer(inst, chars) then partial[#partial + 1] = inst end
+            end
+        end
+    end
+    if #exact > 0 then return exact, "exact" end
+    return partial, "partial"
+end
+
+-- Escaneia o mapa e monta a lista de areas detectadas
+local function ScanMap()
+    local found, seen = {}, {}
+    local chars = CollectPlayerCharacters()
+    local n = 0
+    for _, inst in ipairs(Workspace:GetDescendants()) do
+        n = n + 1
+        if n % 4000 == 0 then task.wait() end
+        if BelongsToPlayer(inst, chars) then continue end
+
+        local rank
+        if inst:IsA("SpawnLocation") then
+            rank = 1
+        elseif inst:IsA("Model") then
+            rank = 2
+        elseif inst:IsA("BasePart") and not inst:IsA("Terrain") then
+            local p = inst.Parent
+            if p == Workspace or (p and p:IsA("Folder")) then rank = 3 end
+        end
+
+        local key = inst.Name:lower()
+        if rank and not GENERIC_NAMES[key] and not seen[key] then
+            local depth, p = 0, inst.Parent
+            while p and p ~= Workspace and depth <= CONFIG.MaxDepth do
+                depth = depth + 1
+                p = p.Parent
+            end
+            if depth <= CONFIG.MaxDepth then
+                seen[key] = true
+                local cat = CategoryOf(inst.Name)
+                found[#found + 1] = {
+                    Name = inst.Name,
+                    Category = cat.Label,
+                    CategoryId = cat.Id,
+                    Rank = rank,
+                    Instance = inst,
+                }
+            end
+        end
+    end
+
+    table.sort(found, function(a, b)
+        if a.CategoryId ~= b.CategoryId then
+            for i, c in ipairs(CATEGORIES) do
+                if c.Id == a.CategoryId then return true end
+                if c.Id == b.CategoryId then return false end
+            end
+        end
+        if a.Rank ~= b.Rank then return a.Rank < b.Rank end
+        return a.Name:lower() < b.Name:lower()
+    end)
+
+    State.Areas = found
+    State.AreaTotal = #found
+end
+
+local function AreaLabels()
+    local labels = {}
+    for i = 1, math.min(#State.Areas, CONFIG.DropdownCap) do
+        local a = State.Areas[i]
+        labels[i] = string.format("[%s] %s", a.Category, a.Name)
+    end
+    return labels
+end
+
+local function FindAreaByLabel(label)
+    for _, a in ipairs(State.Areas) do
+        if label == string.format("[%s] %s", a.Category, a.Name) then return a end
+    end
+    return nil
+end
+
+local function Suggest(name)
+    local q = name:lower()
+    local prefix = q:sub(1, math.min(3, #q))
+    local out = {}
+    local function consider(n)
+        local l = n:lower()
+        if #out < 5 and (l:find(prefix, 1, true) or q:find(l, 1, true)) then out[#out + 1] = n end
+    end
+    if Features.Favorites then
+        for _, f in ipairs(Session.Favorites) do consider(f.Name) end
+    end
+    for _, a in ipairs(State.Areas) do consider(a.Name) end
+    return out
+end
+
+local function NotifyNotFound(name)
+    local msg = 'A area "' .. name .. '" nao foi encontrada no mapa atual.'
+    local sug = Suggest(name)
+    if #sug > 0 then msg = msg .. "\nTalvez voce queira: " .. table.concat(sug, ", ") end
+    if Workspace.StreamingEnabled then
+        msg = msg .. "\n(Este jogo usa StreamingEnabled: areas distantes podem nao estar carregadas no seu cliente.)"
+    end
+    Notify("err", "Area nao encontrada", msg, 7)
+end
+
+----------------------------------------------------------------------
+-- [6] POSICAO DE CHEGADA (calculada do objeto real)
+----------------------------------------------------------------------
+local function GetTargetCFrame(inst)
+    if not inst or not inst.Parent then
+        return nil, "o objeto nao existe mais (foi removido ou descarregado pelo StreamingEnabled)."
+    end
+    if inst:IsA("BasePart") then
+        return CFrame.new(inst.Position + Vector3.new(0, HalfHeight(inst) + CONFIG.StandOffset, 0))
+    end
+    if inst:IsA("Model") then
+        local ok, cf, size = pcall(function() return inst:GetBoundingBox() end)
+        if not ok or not cf or size.Magnitude < 0.001 then
+            local part = inst:FindFirstChildWhichIsA("BasePart", true)
+            if not part then
+                return nil, 'o modelo "' .. inst.Name .. '" nao tem partes carregadas (provavel StreamingEnabled).'
+            end
+            return CFrame.new(part.Position + Vector3.new(0, HalfHeight(part) + CONFIG.StandOffset, 0))
+        end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Include
+        params.FilterDescendantsInstances = { inst }
+        local hit = Workspace:Raycast(cf.Position, Vector3.new(0, -(size.Y / 2 + 2), 0), params)
+        if hit then
+            return CFrame.new(hit.Position + Vector3.new(0, CONFIG.StandOffset, 0))
+        end
+        return CFrame.new(cf.Position.X, cf.Position.Y + size.Y / 2 + CONFIG.StandOffset, cf.Position.Z)
+    end
+    return nil, "tipo de objeto nao suportado (" .. inst.ClassName .. ")."
+end
+
+----------------------------------------------------------------------
+-- [7] MOTOR DE TELEPORTE
+----------------------------------------------------------------------
+local function DoTeleport(targetCF, keepRotation)
+    local char, hrp, hum = GetChar()
+    if not (char and hrp and hum) then
+        return false, "Seu personagem ainda nao carregou."
+    end
+    if hum.Health <= 0 then
+        return false, "Voce esta morto. Aguarde renascer para teleportar."
+    end
+    if hrp.Anchored then
+        return false, "O jogo ancorou seu personagem (cutscene, menu ou carregamento). Teleporte bloqueado pelo jogo."
+    end
+
+    local pos = targetCF.Position
+    if not IsFiniteVec(pos) then
+        return false, "O destino tem coordenadas invalidas."
+    end
+    if Features.SafeCheck and pos.Y <= Workspace.FallenPartsDestroyHeight + 25 then
+        return false, "O destino esta abaixo do limite do vazio (FallenPartsDestroyHeight). Voce morreria ao chegar."
+    end
+
+    -- Evita tentar destinos fora da regiao jogavel ou muito longe do personagem.
+    -- Isso nao burla a validacao do servidor; apenas bloqueia tentativas que tendem a voltar.
+    if Features.SafeCheck then
+        local distance = (hrp.Position - pos).Magnitude
+        if distance > CONFIG.MaxTeleportDistance then
+            return false, string.format(
+                "Destino muito distante (%d studs). O limite seguro atual e %d studs; escolha uma area mais proxima.",
+                math.floor(distance), CONFIG.MaxTeleportDistance
+            )
+        end
+
+        local rayParams = RaycastParams.new()
+        rayParams.FilterType = Enum.RaycastFilterType.Exclude
+        rayParams.FilterDescendantsInstances = { char }
+        rayParams.IgnoreWater = false
+        local groundOrigin = pos + Vector3.new(0, CONFIG.GroundCheckUp, 0)
+        local groundHit = Workspace:Raycast(
+            groundOrigin,
+            Vector3.new(0, -(CONFIG.GroundCheckUp + CONFIG.GroundCheckDown), 0),
+            rayParams
+        )
+        if not groundHit then
+            return false, "Nao encontrei uma superficie carregada abaixo desse destino. Ele pode estar fora do mapa ou ainda nao ter carregado."
+        end
+        if groundHit.Position.Y <= Workspace.FallenPartsDestroyHeight + 25 then
+            return false, "A superficie desse destino esta perto do vazio. Teleporte cancelado por seguranca."
+        end
+    end
+
+    local finalCF = targetCF
+    if keepRotation then finalCF = CFrame.new(pos) * hrp.CFrame.Rotation end
+
+    if Workspace.StreamingEnabled then
+        -- Solicita ao Roblox o carregamento da regiao de destino antes do TP.
+        -- Isso ajuda em mapas grandes, mas nao remove limites impostos pelo servidor.
+        local streamOk, streamErr = pcall(function()
+            LocalPlayer:RequestStreamAroundAsync(pos, CONFIG.StreamTimeout)
+        end)
+        if not streamOk then
+            warn("[SAE TP Hub] Falha ao solicitar streaming: " .. tostring(streamErr))
+        end
+        task.wait(0.25)
+        char, hrp, hum = GetChar()
+        if not (char and hrp and hum) or hum.Health <= 0 then
+            return false, "Seu personagem morreu ou renasceu enquanto o mapa carregava. Tente de novo."
+        end
+    end
+
+    if hum.SeatPart then
+        hum.Sit = false
+        task.wait(0.1)
+    end
+
+    char:PivotTo(finalCF)
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+
+    if Features.SafeCheck then
+        task.wait(CONFIG.VerifyDelay)
+        local c2, h2, hu2 = GetChar()
+        if not (c2 and h2 and hu2) or hu2.Health <= 0 then
+            return false, "Seu personagem morreu logo apos o teleporte (o jogo pode ter anti-teleporte ou o destino e perigoso)."
+        end
+        if (h2.Position - pos).Magnitude > CONFIG.VerifyTolerance then
+            return false, "O servidor reposicionou seu personagem. Esse local nao foi aceito; tente uma area detectada mais proxima e com piso carregado."
+        end
+    end
+    return true
+end
+
+local function TeleportCFrame(targetCF, keepRotation)
+    if State.Busy then return false, nil end
+    State.Busy = true
+    local ok, a, b = pcall(DoTeleport, targetCF, keepRotation)
+    State.Busy = false
+    if not ok then return false, "Erro interno: " .. tostring(a) end
+    return a, b
+end
+
+----------------------------------------------------------------------
+-- [8] SISTEMA DE SPAWN
+----------------------------------------------------------------------
+local function SpawnPartCFrame(part)
+    return CFrame.new(part.Position + Vector3.new(0, HalfHeight(part) + CONFIG.StandOffset, 0))
+end
+
+local function SetSpawn(cf, source, exact, forceOriginal)
+    State.SpawnCFrame, State.SpawnSource, State.SpawnExact = cf, source, exact
+    if forceOriginal or not State.OriginalSpawn then
+        State.OriginalSpawn = { CFrame = cf, Source = source, Exact = exact }
+    end
+end
+
+local function ResolveSpawnFromMap()
+    local okRL, rl = pcall(function() return LocalPlayer.RespawnLocation end)
+    if okRL and rl and rl:IsA("BasePart") and rl.Parent then
+        return SpawnPartCFrame(rl), 'RespawnLocation "' .. rl.Name .. '"'
+    end
+
+    local best, bestScore
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("SpawnLocation") and d.Enabled then
+            local score = 0.5
+            if d.Neutral then
+                score = 1
+            elseif LocalPlayer.Team and d.TeamColor == LocalPlayer.TeamColor then
+                score = 2
+            end
+            if not bestScore or score > bestScore then best, bestScore = d, score end
+        end
+    end
+    if best then
+        return SpawnPartCFrame(best), 'SpawnLocation "' .. best.Name .. '"'
+    end
+    return nil
+end
+
+UpdateSpawnLabel = function()
+    if not SpawnLabel then return end
+    local text
+    if State.SpawnCFrame then
+        local p = State.SpawnCFrame.Position
+        text = string.format("Spawn: %s  (%d, %d, %d)", State.SpawnSource,
+            math.floor(p.X), math.floor(p.Y), math.floor(p.Z))
+    else
+        text = "Spawn: ainda nao detectado (renasca uma vez ou defina em Configuracoes)"
+    end
+    pcall(function() SpawnLabel:Set(text) end)
+end
+
+local function OnCharacterAdded(char)
+    local hrp = char:WaitForChild("HumanoidRootPart", 15)
+    if not hrp then return end
+    task.wait(0.4)
+    if not State.Running or not hrp.Parent then return end
+    if State.SpawnCFrame and not Features.AutoSpawnUpdate then return end
+    if hrp.Position.Y <= Workspace.FallenPartsDestroyHeight + 25 then return end
+    SetSpawn(hrp.CFrame, "ultimo renascimento (posicao real)", true, false)
+    UpdateSpawnLabel()
+end
+
+local function DetectInitialSpawn()
+    local cf, source = ResolveSpawnFromMap()
+    if cf then SetSpawn(cf, source, false, true) end
+    UpdateSpawnLabel()
+end
+
+----------------------------------------------------------------------
+-- [9] FAVORITOS E HISTORICO (sessao)
+----------------------------------------------------------------------
+local function FindFavoriteIndex(name)
+    local key = tostring(name or ""):lower()
+    for i, f in ipairs(Session.Favorites) do
+        if f.Name:lower() == key then return i end
+    end
+    return nil
+end
+
+local function FavoriteNames()
+    local t = {}
+    for _, f in ipairs(Session.Favorites) do t[#t + 1] = f.Name end
+    return t
+end
+
+local function AddFavorite(entry)
+    local idx = FindFavoriteIndex(entry.Name)
+    if idx then
+        Session.Favorites[idx] = entry
+    else
+        if #Session.Favorites >= CONFIG.FavoriteLimit then
+            return false, "Limite de " .. CONFIG.FavoriteLimit .. " favoritos atingido."
+        end
+        table.insert(Session.Favorites, entry)
+    end
+    RefreshFavoritesDropdown()
+    return true
+end
+
+local function PushHistory(dest)
+    if not Features.History then return end
+    local list = Session.History
+    for i = #list, 1, -1 do
+        if list[i].Name:lower() == dest.Name:lower() then table.remove(list, i) end
+    end
+    table.insert(list, 1, {
+        Name = dest.Name, Kind = dest.Kind, Query = dest.Query, Instance = dest.Instance,
+        CFrame = (dest.Kind == "position") and dest.CFrame or nil,
+    })
+    while #list > CONFIG.HistoryLimit do table.remove(list) end
+    RefreshHistoryDropdown()
+end
+
+----------------------------------------------------------------------
+-- [10] RESOLUCAO DE DESTINOS E ACOES
+----------------------------------------------------------------------
+local function ResolveEntry(entry)
+    if entry.Kind == "spawn" then
+        if not State.SpawnCFrame then
+            return nil, "Nao foi possivel detectar o spawn deste jogo. Renasca uma vez ou use Configuracoes > 'Definir spawn = minha posicao atual'."
+        end
+        return { Name = "Spawn", CFrame = State.SpawnCFrame, KeepRotation = not State.SpawnExact, Kind = "spawn" }
+    elseif entry.Kind == "position" then
+        return { Name = entry.Name, CFrame = entry.CFrame, KeepRotation = false, Kind = "position" }
+    elseif entry.Kind == "map" then
+        local inst = entry.Instance
+        if not (inst and inst.Parent) then
+            local matches = SearchMap(entry.Query or entry.Name)
+            inst = matches[1]
+        end
+        if not inst then
+            return nil, 'A area "' .. entry.Name .. '" nao existe mais neste servidor/mapa.'
+        end
+        local cf, why = GetTargetCFrame(inst)
+        if not cf then return nil, why end
+        return { Name = entry.Name, CFrame = cf, KeepRotation = true, Kind = "map",
+                 Instance = inst, Query = entry.Query or entry.Name }
+    end
+    return nil, "Destino invalido."
+end
+
+local function ExecuteTeleport(dest)
+    local ok, err = TeleportCFrame(dest.CFrame, dest.KeepRotation)
+    if ok then
+        local msg = "Destino: " .. dest.Name
+        if dest.Extra then msg = msg .. "\n" .. dest.Extra end
+        Notify("ok", "Teleporte concluido", msg)
+        PushHistory(dest)
+    elseif err then
+        Notify("err", "Teleporte nao realizado", err, 7)
+    end
+    return ok
+end
+
+local function TeleportToEntry(entry)
+    local dest, err = ResolveEntry(entry)
+    if not dest then
+        Notify("err", "Destino indisponivel", err, 7)
+        return false
+    end
+    return ExecuteTeleport(dest)
+end
+
+local function GoToSpawn(viaFloating)
+    if viaFloating then
+        if not Features.SpawnButton then return false end
+    elseif not Features.BackToSpawn then
+        Notify("err", "Funcao desativada", 'Ative "Botao Voltar ao Spawn" em Configuracoes.')
+        return false
+    end
+    local ok = TeleportToEntry({ Kind = "spawn" })
+    if viaFloating and SpawnBtn then
+        SpawnBtn.Pulse(ok and CONFIG.OkColor or CONFIG.ErrColor)
+    end
+    return ok
+end
+
+local function TeleportToName(rawName)
+    if not Features.LocationTP then
+        Notify("err", "TP por nome desativado", 'Ligue a opcao "TP por nome" na aba Teleportes.')
+        return false
+    end
+    local name = Trim(rawName)
+    if name == "" then
+        Notify("err", "Nome vazio", "Digite o nome de uma area do mapa.")
+        return false
+    end
+
+    if Features.Favorites then
+        local idx = FindFavoriteIndex(name)
+        if idx then return TeleportToEntry(Session.Favorites[idx]) end
+    end
+
+    local matches, mode = SearchMap(name)
+    if #matches == 0 then
+        NotifyNotFound(name)
+        return false
+    end
+    table.sort(matches, function(a, b) return a:GetFullName() < b:GetFullName() end)
+
+    local key = name:lower()
+    State.Cycle[key] = ((State.Cycle[key] or 0) % #matches) + 1
+    local pick = State.Cycle[key]
+    local inst = matches[pick]
+
+    local cf, why = GetTargetCFrame(inst)
+    if not cf then
+        Notify("err", "Teleporte nao realizado", why, 7)
+        return false
+    end
+
+    local extra
+    if mode == "partial" then extra = 'Correspondencia parcial: "' .. inst.Name .. '"' end
+    if #matches > 1 then
+        local info = string.format("%d objetos com esse nome - indo ao %d/%d (toque de novo para o proximo)", #matches, pick, #matches)
+        extra = extra and (extra .. "\n" .. info) or info
+    end
+
+    return ExecuteTeleport({
+        Name = inst.Name, CFrame = cf, KeepRotation = true, Kind = "map",
+        Instance = inst, Query = inst.Name, Extra = extra,
+    })
+end
+
+local function TeleportToSelectedArea()
+    if not Features.AreaList then
+        Notify("err", "Lista de areas desativada", 'Ligue "Lista de areas detectadas" em Configuracoes.')
+        return false
+    end
+    local area = State.SelectedArea and FindAreaByLabel(State.SelectedArea)
+    if not area then
+        Notify("err", "Nenhuma area selecionada", "Escolha uma area na lista de areas detectadas.")
+        return false
+    end
+    return TeleportToEntry({ Kind = "map", Name = area.Name, Instance = area.Instance, Query = area.Name })
+end
+
+local function RegisterCurrentPosition(alias)
+    if not Features.Favorites then
+        Notify("err", "Favoritos desativados", "Ligue 'Favoritos' em Configuracoes.")
+        return
+    end
+    alias = Trim(alias)
+    if alias == "" then
+        Notify("err", "Falta um nome", "Digite um apelido para o favorito.")
+        return
+    end
+    local _, hrp = GetChar()
+    if not hrp then
+        Notify("err", "Sem personagem", "Aguarde seu personagem carregar.")
+        return
+    end
+    local ok, why = AddFavorite({ Name = alias, Kind = "position", CFrame = hrp.CFrame })
+    if ok then Notify("ok", "Favorito salvo", 'Posicao atual salva como "' .. alias .. '".')
+    else Notify("err", "Nao foi possivel salvar", why) end
+end
+
+local function RegisterMapLocation(name)
+    if not Features.Favorites then
+        Notify("err", "Favoritos desativados", "Ligue 'Favoritos' em Configuracoes.")
+        return
+    end
+    name = Trim(name)
+    if name == "" then
+        Notify("err", "Nome vazio", "Digite a area na aba Teleportes antes de favoritar.")
+        return
+    end
+    local matches = SearchMap(name)
+    if #matches == 0 then NotifyNotFound(name) return end
+    local inst = matches[1]
+    local alias = Trim(State.TypedAlias)
+    if alias == "" then alias = inst.Name end
+    local ok, why = AddFavorite({ Name = alias, Kind = "map", Instance = inst, Query = inst.Name })
+    if ok then Notify("ok", "Favorito salvo", 'Area do mapa "' .. inst.Name .. '" salva como "' .. alias .. '".')
+    else Notify("err", "Nao foi possivel salvar", why) end
+end
+
+----------------------------------------------------------------------
+-- [11] BOTAO FLUTUANTE REDONDO (arrastavel, animado)
+----------------------------------------------------------------------
+local function CreateFloatingButton(cfg)
+    local obj = {}
+    local curSize = cfg.Size
+    local dragging, moved = false, false
+    local dragInput, dragStart, dragAccum, startPixels, pressClock
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = cfg.Id
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 50
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Enabled = false
+    ProtectAndParent(gui)
+
+    local holder = Instance.new("Frame")
+    holder.Name = "Holder"
+    holder.BackgroundTransparency = 1
+    holder.Size = UDim2.fromOffset(curSize, curSize)
+    local saved = Session.ButtonPos[cfg.Id]
+    holder.Position = saved and UDim2.fromScale(saved[1], saved[2]) or cfg.DefaultPos
+    holder.Parent = gui
+
+    local ring = Instance.new("Frame")
+    ring.AnchorPoint = Vector2.new(0.5, 0.5)
+    ring.Position = UDim2.fromScale(0.5, 0.5)
+    ring.Size = UDim2.fromScale(1, 1)
+    ring.BackgroundTransparency = 1
+    ring.Visible = false
+    ring.ZIndex = 1
+    ring.Parent = holder
+    Instance.new("UICorner", ring).CornerRadius = UDim.new(1, 0)
+    local ringStroke = Instance.new("UIStroke")
+    ringStroke.Thickness = 3
+    ringStroke.Color = cfg.Accent or CONFIG.Accent
+    ringStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    ringStroke.Parent = ring
+
+    local btn = Instance.new("TextButton")
+    btn.Name = "Btn"
+    btn.AnchorPoint = Vector2.new(0.5, 0.5)
+    btn.Position = UDim2.fromScale(0.5, 0.5)
+    btn.Size = UDim2.fromScale(1, 1)
+    btn.AutoButtonColor = false
+    btn.BackgroundColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.GothamBlack
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.RichText = true
+    btn.TextStrokeTransparency = 0.7
+    btn.ZIndex = 2
+    btn.Parent = holder
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+
+    local grad = Instance.new("UIGradient")
+    grad.Rotation = 45
+    grad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(168, 85, 247)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(24, 10, 44)),
+    })
+    grad.Parent = btn
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 3
+    stroke.Color = Color3.fromRGB(216, 180, 254)
+    stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    stroke.Parent = btn
+
+    local scale = Instance.new("UIScale")
+    scale.Parent = btn
+
+    local function ApplyText()
+        btn.TextSize = math.floor(curSize * (cfg.SubLabel and 0.32 or 0.34))
+        if cfg.SubLabel and cfg.SubLabel ~= "" then
+            btn.Text = string.format('%s<br/><font size="%d">%s</font>',
+                cfg.Label, math.max(8, math.floor(curSize * 0.15)), cfg.SubLabel)
+        else
+            btn.Text = cfg.Label
+        end
+    end
+    ApplyText()
+
+    local function SetPixels(v)
+        local screen = ScreenSize()
+        local x = math.clamp(v.X, 0, math.max(0, screen.X - curSize))
+        local y = math.clamp(v.Y, 0, math.max(0, screen.Y - curSize))
+        holder.Position = UDim2.fromScale(x / screen.X, y / screen.Y)
+    end
+
+    local function Reclamp()
+        local screen = ScreenSize()
+        SetPixels(Vector2.new(holder.Position.X.Scale * screen.X, holder.Position.Y.Scale * screen.Y))
+    end
+
+    local function Press(down)
+        local info = down
+            and TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+            or TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+        TweenService:Create(scale, info, { Scale = down and 0.86 or 1 }):Play()
+        TweenService:Create(stroke, TweenInfo.new(0.12), { Thickness = down and 5 or 3 }):Play()
+    end
+
+    function obj.Pulse(color)
+        ringStroke.Color = color or cfg.Accent or CONFIG.Accent
+        ring.Size = UDim2.fromScale(1, 1)
+        ringStroke.Transparency = 0.15
+        ring.Visible = true
+        local ti = TweenInfo.new(0.6, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        TweenService:Create(ring, ti, { Size = UDim2.fromScale(2, 2) }):Play()
+        local t = TweenService:Create(ringStroke, ti, { Transparency = 1 })
+        t.Completed:Connect(function() ring.Visible = false end)
+        t:Play()
+    end
+
+    function obj.SetVisible(v)
+        gui.Enabled = v and true or false
+        if not v then dragging = false end
+        if v then task.defer(Reclamp) end
+    end
+
+    function obj.SetSize(px)
+        curSize = px
+        holder.Size = UDim2.fromOffset(px, px)
+        ApplyText()
+        Reclamp()
+    end
+
+    function obj.SetOpacity(a)
+        btn.BackgroundTransparency = 1 - a
+        btn.TextTransparency = (1 - a) * 0.5
+        stroke.Transparency = (1 - a) * 0.8
+    end
+
+    function obj.ResetPosition()
+        Session.ButtonPos[cfg.Id] = nil
+        holder.Position = cfg.DefaultPos
+        Reclamp()
+    end
+
+    function obj.Destroy()
+        pcall(function() gui:Destroy() end)
+    end
+
+    btn.InputBegan:Connect(function(input)
+        local t = input.UserInputType
+        if t ~= Enum.UserInputType.Touch and t ~= Enum.UserInputType.MouseButton1 then return end
+        if dragging then return end
+        dragging, moved = true, false
+        dragInput = input
+        dragStart = Vector2.new(input.Position.X, input.Position.Y)
+        dragAccum = Vector2.zero
+        local screen = ScreenSize()
+        startPixels = Vector2.new(holder.Position.X.Scale * screen.X, holder.Position.Y.Scale * screen.Y)
+        pressClock = os.clock()
+        Press(true)
+    end)
+
+    Connect(UserInputService.InputChanged, function(input)
+        if not dragging or not dragInput then return end
+        local sameTouch = (input == dragInput)
+        local mouseMove = dragInput.UserInputType == Enum.UserInputType.MouseButton1
+            and input.UserInputType == Enum.UserInputType.MouseMovement
+        if not (sameTouch or mouseMove) then return end
+
+        if sameTouch then
+            dragAccum = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+        else
+            dragAccum = dragAccum + Vector2.new(input.Delta.X, input.Delta.Y)
+        end
+        if not moved and dragAccum.Magnitude >= CONFIG.DragThreshold then moved = true end
+        if moved then SetPixels(startPixels + dragAccum) end
+    end)
+
+    Connect(UserInputService.InputEnded, function(input)
+        if not dragging or not dragInput then return end
+        local same = (input == dragInput)
+            or (dragInput.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseButton1)
+        if not same then return end
+        dragging = false
+        Press(false)
+        if moved then
+            Session.ButtonPos[cfg.Id] = { holder.Position.X.Scale, holder.Position.Y.Scale }
+        elseif input.UserInputState ~= Enum.UserInputState.Cancel and (os.clock() - pressClock) < 0.9 then
+            obj.Pulse()
+            if cfg.OnClick then task.spawn(cfg.OnClick) end
+        end
+    end)
+
+    pcall(function()
+        local cam = Workspace.CurrentCamera
+        if cam then Connect(cam:GetPropertyChangedSignal("ViewportSize"), Reclamp) end
+    end)
+
+    return obj
+end
+
+local function DefaultButtonSize()
+    local s = ScreenSize()
+    return math.clamp(math.floor(math.min(s.X, s.Y) * 0.13), 52, 80)
+end
+
+SpawnBtn = CreateFloatingButton({
+    Id = "SAE_TPHUB_SpawnButton", Label = "TP", SubLabel = "SPAWN",
+    Size = DefaultButtonSize(), DefaultPos = UDim2.fromScale(0.86, 0.36),
+    OnClick = function() GoToSpawn(true) end,
+})
+
+RestoreBtn = CreateFloatingButton({
+    Id = "SAE_TPHUB_RestoreUI", Label = "UI", SubLabel = "",
+    Size = 46, DefaultPos = UDim2.fromScale(0.47, 0.12),
+    OnClick = function()
+        State.HiddenByScript = false
+        pcall(function() Rayfield:SetVisibility(true) end)
+        RestoreBtn.SetVisible(false)
+    end,
+})
+
+local function HideUI()
+    State.HiddenByScript = true
+    pcall(function() Rayfield:SetVisibility(false) end)
+    RestoreBtn.SetVisible(Features.RestoreButton)
+    Notify("ok", "Interface escondida", 'Toque no botao "UI" para reabrir (PC: tecla K).')
+end
+
+----------------------------------------------------------------------
+-- [12] INTERFACE RAYFIELD
+----------------------------------------------------------------------
+local function LoadRayfield()
+    local ok, lib = pcall(function()
+        return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+    end)
+    if ok and type(lib) == "table" then return lib end
+    warn("[SAE TP Hub] Falha ao carregar o Rayfield: " .. tostring(lib))
+    return nil
+end
+
+Rayfield = LoadRayfield()
+if not Rayfield then
+    SpawnBtn.Destroy()
+    RestoreBtn.Destroy()
+    return
+end
+
+local WindowSettings = {
+    Name = "Steal an Egg TP Hub  |  Roxo & Preto",
+    Icon = 0,
+    LoadingTitle = "Steal an Egg TP Hub",
+    LoadingSubtitle = "Teleporte por areas detectadas - Delta Mobile",
+    ShowText = "SAE TP Hub",
+    Theme = PurpleTheme,
+    ToggleUIKeybind = "K",
+    DisableRayfieldPrompts = true,
+    DisableBuildWarnings = true,
+    ConfigurationSaving = { Enabled = false },
+    Discord = { Enabled = false },
+    KeySystem = false,
+}
+
+local okWin, win = pcall(function() return Rayfield:CreateWindow(WindowSettings) end)
+if not okWin or not win then
+    WindowSettings.Theme = "Amethyst"
+    win = Rayfield:CreateWindow(WindowSettings)
+end
+Window = win
+
+local function MakeTab(name, icon)
+    local ok, tab = pcall(function() return Window:CreateTab(name, icon) end)
+    if ok and tab then return tab end
+    return Window:CreateTab(name)
+end
+
+local TabTP   = MakeTab("Teleportes", "map-pin")
+local TabFav  = MakeTab("Favoritos", "star")
+local TabHist = MakeTab("Historico", "history")
+local TabCfg  = MakeTab("Configuracoes", "settings")
+
+-- ===================== ABA: TELEPORTES =====================
+TabTP:CreateSection("TP para Spawn")
+
+TabTP:CreateToggle({
+    Name = "TP para Spawn",
+    CurrentValue = false,
+    Flag = "SAE_SpawnToggle",
+    Callback = function(v)
+        if v == Features.SpawnButton then return end
+        Features.SpawnButton = v
+        SpawnBtn.SetVisible(v)
+        if v then
+            if State.SpawnCFrame then
+                Notify("ok", "TP para Spawn ativado", "Botao flutuante visivel. Arraste para posicionar; toque para teleportar.")
+            else
+                Notify("err", "Spawn ainda nao detectado", "O botao foi ativado, mas o spawn so sera conhecido apos renascer (ou defina em Configuracoes).", 7)
+            end
+        else
+            Notify("ok", "TP para Spawn desativado", "Botao flutuante ocultado.")
+        end
+    end,
+})
+
+TabTP:CreateButton({
+    Name = "Voltar ao Spawn",
+    Callback = function() GoToSpawn(false) end,
+})
+
+SpawnLabel = TabTP:CreateLabel("Spawn: detectando...")
+
+TabTP:CreateSection("Areas detectadas no mapa")
+
+TabTP:CreateToggle({
+    Name = "Lista de areas detectadas",
+    CurrentValue = true,
+    Flag = "SAE_AreaListToggle",
+    Callback = function(v) Features.AreaList = v end,
+})
+
+DropAreas = TabTP:CreateDropdown({
+    Name = "Areas do Steal an Egg",
+    Options = {},
+    CurrentOption = { CONFIG.Placeholder },
+    MultipleOptions = false,
+    Flag = "SAE_AreasDropdown",
+    Callback = function(opt)
+        local v = FirstOption(opt)
+        if v and v ~= CONFIG.Placeholder then State.SelectedArea = v else State.SelectedArea = nil end
+    end,
+})
+
+TabTP:CreateButton({
+    Name = "Teleportar para area selecionada",
+    Callback = TeleportToSelectedArea,
+})
+
+MapInfoLabel = TabTP:CreateLabel("Mapa: varrendo areas...")
+
+TabTP:CreateButton({
+    Name = "Reescanear mapa",
+    Callback = function()
+        task.spawn(function()
+            ScanMap()
+            RefreshAreasDropdown()
+            Notify("ok", "Mapa reescaneado", string.format("%d areas/objetos detectados.", State.AreaTotal))
+        end)
+    end,
+})
+
+RefreshAreasDropdown = function()
+    RefreshDropdown(DropAreas, AreaLabels())
+    State.SelectedArea = nil
+    ResetDropdown(DropAreas)
+    if MapInfoLabel then
+        local txt = string.format("Mapa: %d areas detectadas. Apenas objetos reais do Steal an Egg entram na lista.", State.AreaTotal)
+        pcall(function() MapInfoLabel:Set(txt) end)
+    end
+end
+
+TabTP:CreateSection("TP por nome")
+
+TabTP:CreateToggle({
+    Name = "TP por nome",
+    CurrentValue = false,
+    Flag = "SAE_LocationToggle",
+    Callback = function(v)
+        if v == Features.LocationTP then return end
+        Features.LocationTP = v
+        Notify("ok", v and "TP por nome ativado" or "TP por nome desativado",
+            v and "Digite o nome de uma area existente e toque em Teleportar." or "A busca por nome foi desligada.")
+    end,
+})
+
+InputLocation = TabTP:CreateInput({
+    Name = "Nome da area",
+    CurrentValue = "",
+    PlaceholderText = "Ex.: nome de uma area do mapa...",
+    RemoveTextAfterFocusLost = false,
+    Flag = "SAE_LocationInput",
+    Callback = function(text) State.TypedLocation = tostring(text or "") end,
+})
+
+TabTP:CreateButton({
+    Name = "Teleportar",
+    Callback = function() TeleportToName(State.TypedLocation) end,
+})
+
+-- ===================== ABA: FAVORITOS =====================
+TabFav:CreateSection("Cadastrar destino")
+
+TabFav:CreateInput({
+    Name = "Apelido do favorito",
+    CurrentValue = "",
+    PlaceholderText = "Ex.: minha area",
+    RemoveTextAfterFocusLost = false,
+    Flag = "SAE_AliasInput",
+    Callback = function(text) State.TypedAlias = tostring(text or "") end,
+})
+
+TabFav:CreateButton({
+    Name = "Salvar minha posicao atual",
+    Callback = function() RegisterCurrentPosition(State.TypedAlias) end,
+})
+
+TabFav:CreateButton({
+    Name = "Favoritar area digitada (aba Teleportes)",
+    Callback = function() RegisterMapLocation(State.TypedLocation) end,
+})
+
+TabFav:CreateSection("Meus destinos")
+
+DropFav = TabFav:CreateDropdown({
+    Name = "Favoritos da sessao",
+    Options = FavoriteNames(),
+    CurrentOption = { CONFIG.Placeholder },
+    MultipleOptions = false,
+    Flag = "SAE_FavDropdown",
+    Callback = function(opt)
+        local v = FirstOption(opt)
+        if v and v ~= CONFIG.Placeholder then State.SelectedFavorite = v else State.SelectedFavorite = nil end
+    end,
+})
+
+TabFav:CreateButton({
+    Name = "Teleportar ao favorito selecionado",
+    Callback = function()
+        if not Features.Favorites then
+            Notify("err", "Favoritos desativados", "Ligue 'Favoritos' em Configuracoes.")
+            return
+        end
+        local idx = State.SelectedFavorite and FindFavoriteIndex(State.SelectedFavorite)
+        if not idx then
+            Notify("err", "Nenhum favorito selecionado", "Escolha um favorito na lista.")
+            return
+        end
+        TeleportToEntry(Session.Favorites[idx])
+    end,
+})
+
+TabFav:CreateButton({
+    Name = "Remover favorito selecionado",
+    Callback = function()
+        local idx = State.SelectedFavorite and FindFavoriteIndex(State.SelectedFavorite)
+        if not idx then
+            Notify("err", "Nenhum favorito selecionado", "Escolha um favorito na lista.")
+            return
+        end
+        local name = Session.Favorites[idx].Name
+        table.remove(Session.Favorites, idx)
+        State.SelectedFavorite = nil
+        RefreshFavoritesDropdown()
+        Notify("ok", "Favorito removido", '"' .. name .. '" foi removido.')
+    end,
+})
+
+RefreshFavoritesDropdown = function()
+    RefreshDropdown(DropFav, FavoriteNames())
+    State.SelectedFavorite = nil
+    ResetDropdown(DropFav)
+end
+
+-- ===================== ABA: HISTORICO =====================
+TabHist:CreateSection("Ultimos teleportes solicitados")
+
+DropHist = TabHist:CreateDropdown({
+    Name = "Historico (ultimos 10)",
+    Options = {},
+    CurrentOption = { CONFIG.Placeholder },
+    MultipleOptions = false,
+    Flag = "SAE_HistDropdown",
+    Callback = function(opt)
+        local v = FirstOption(opt)
+        State.SelectedHistory = v and HistoryLabelMap[v] or nil
+    end,
+})
+
+TabHist:CreateButton({
+    Name = "Teleportar ao item selecionado",
+    Callback = function()
+        if not State.SelectedHistory then
+            Notify("err", "Nenhum item selecionado", "Escolha um destino no historico.")
+            return
+        end
+        TeleportToEntry(State.SelectedHistory)
+    end,
+})
+
+TabHist:CreateButton({
+    Name = "Limpar historico",
+    Callback = function()
+        Session.History = {}
+        RefreshHistoryDropdown()
+        Notify("ok", "Historico limpo", "Nenhum destino salvo no historico.")
+    end,
+})
+
+RefreshHistoryDropdown = function()
+    HistoryLabelMap = {}
+    local labels = {}
+    for i, e in ipairs(Session.History) do
+        local label = string.format("%d. %s", i, e.Name)
+        labels[#labels + 1] = label
+        HistoryLabelMap[label] = e
+    end
+    RefreshDropdown(DropHist, labels)
+    State.SelectedHistory = nil
+    ResetDropdown(DropHist)
+end
+
+-- ===================== ABA: CONFIGURACOES =====================
+TabCfg:CreateSection("Interface")
+
+TabCfg:CreateButton({
+    Name = "Esconder interface",
+    Callback = HideUI,
+})
+
+TabCfg:CreateParagraph({
+    Title = "Como reabrir",
+    Content = 'Toque no mini botao "UI" (arrastavel). No PC, use a tecla K.',
+})
+
+TabCfg:CreateSection("Botao flutuante")
+
+TabCfg:CreateSlider({
+    Name = "Tamanho do botao",
+    Range = { 44, 110 },
+    Increment = 2,
+    Suffix = " px",
+    CurrentValue = DefaultButtonSize(),
+    Flag = "SAE_BtnSize",
+    Callback = function(v) SpawnBtn.SetSize(v) end,
+})
+
+TabCfg:CreateSlider({
+    Name = "Opacidade do botao",
+    Range = { 30, 100 },
+    Increment = 5,
+    Suffix = " %",
+    CurrentValue = 100,
+    Flag = "SAE_BtnOpacity",
+    Callback = function(v) SpawnBtn.SetOpacity(v / 100) end,
+})
+
+TabCfg:CreateButton({
+    Name = "Resetar posicao do botao",
+    Callback = function()
+        SpawnBtn.ResetPosition()
+        Notify("ok", "Posicao resetada", "O botao voltou para o lado direito da tela.")
+    end,
+})
+
+TabCfg:CreateSection("Funcoes (liga/desliga individual)")
+
+local function FeatureToggle(name, key)
+    TabCfg:CreateToggle({
+        Name = name,
+        CurrentValue = Features[key],
+        Flag = "SAE_F_" .. key,
+        Callback = function(v) Features[key] = v end,
+    })
+end
+
+FeatureToggle('Botao "Voltar ao Spawn"', "BackToSpawn")
+FeatureToggle("Favoritos", "Favorites")
+FeatureToggle("Historico de teleportes", "History")
+FeatureToggle("Atualizar spawn ao renascer", "AutoSpawnUpdate")
+FeatureToggle("Busca aproximada (nome parcial)", "PartialSearch")
+FeatureToggle("Verificacao de seguranca do teleporte", "SafeCheck")
+FeatureToggle("Reescaneamento automatico do mapa", "AutoRescan")
+FeatureToggle("Notificacoes de sucesso", "NotifySuccess")
+FeatureToggle("Notificacoes de erro", "NotifyError")
+FeatureToggle('Mini botao "UI" ao esconder', "RestoreButton")
+
+TabCfg:CreateSection("Spawn")
+
+TabCfg:CreateButton({
+    Name = "Redetectar spawn pelo mapa",
+    Callback = function()
+        local cf, source = ResolveSpawnFromMap()
+        if cf then
+            SetSpawn(cf, source, false, false)
+            UpdateSpawnLabel()
+            Notify("ok", "Spawn redetectado", source)
+        else
+            Notify("err", "Spawn nao encontrado", "O mapa nao tem SpawnLocation/RespawnLocation acessivel. Renasca uma vez ou use 'Definir spawn = minha posicao atual'.", 7)
+        end
+    end,
+})
+
+TabCfg:CreateButton({
+    Name = "Definir spawn = minha posicao atual",
+    Callback = function()
+        local _, hrp = GetChar()
+        if not hrp then
+            Notify("err", "Sem personagem", "Aguarde seu personagem carregar.")
+            return
+        end
+        SetSpawn(hrp.CFrame, "definido manualmente", true, false)
+        UpdateSpawnLabel()
+        Notify("ok", "Spawn definido", "Sua posicao atual agora e o spawn do script.")
+    end,
+})
+
+TabCfg:CreateButton({
+    Name = "Restaurar spawn original",
+    Callback = function()
+        local o = State.OriginalSpawn
+        if not o then
+            Notify("err", "Sem spawn original", "Nenhum spawn foi detectado ainda.")
+            return
+        end
+        SetSpawn(o.CFrame, o.Source .. " (original)", o.Exact, false)
+        UpdateSpawnLabel()
+        Notify("ok", "Spawn restaurado", "Usando o primeiro spawn detectado nesta partida.")
+    end,
+})
+
+TabCfg:CreateSection("Limitacoes do jogo")
+
+TabCfg:CreateParagraph({
+    Title = "Quando o teleporte pode falhar",
+    Content = "- Anti-cheat/servidor pode devolver seu personagem; o script detecta e avisa.\n"
+        .. "- StreamingEnabled: so existem no seu cliente as partes proximas; areas distantes podem nao ser achadas.\n"
+        .. "- Personagem morto ou ancorado (cutscene/menu): teleporte indisponivel.\n"
+        .. "- Os destinos vem do Workspace do Steal an Egg; nenhuma coordenada e inventada.\n"
+        .. "- Areas de evento/especial/secreta so aparecem se existirem no mapa atual.",
+})
+
+TabCfg:CreateSection("Script")
+
+local function DestroyAll()
+    State.Running = false
+    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
+    if SpawnBtn then SpawnBtn.Destroy() end
+    if RestoreBtn then RestoreBtn.Destroy() end
+    if Rayfield then pcall(function() Rayfield:Destroy() end) end
+    ENV.__SAE_TPHUB = nil
+end
+
+TabCfg:CreateButton({
+    Name = "Fechar e remover o script",
+    Callback = DestroyAll,
+})
+
+----------------------------------------------------------------------
+-- [13] INICIALIZACAO
+----------------------------------------------------------------------
+ENV.__SAE_TPHUB = { Destroy = DestroyAll }
+
+Connect(LocalPlayer.CharacterAdded, function(char)
+    task.spawn(OnCharacterAdded, char)
+end)
+
+pcall(function()
+    Connect(LocalPlayer:GetPropertyChangedSignal("RespawnLocation"), function()
+        if not Features.AutoSpawnUpdate then return end
+        local rl = LocalPlayer.RespawnLocation
+        if rl and rl.Parent and rl:IsA("BasePart") then
+            SetSpawn(SpawnPartCFrame(rl), 'RespawnLocation "' .. rl.Name .. '"', false, false)
+            UpdateSpawnLabel()
+        end
+    end)
+end)
+
+task.spawn(function()
+    if LocalPlayer.Character then DetectInitialSpawn() end
+    ScanMap()
+    RefreshAreasDropdown()
+    RefreshFavoritesDropdown()
+    RefreshHistoryDropdown()
+    UpdateSpawnLabel()
+end)
+
+-- Atualiza a lista quando o mapa mudar (novos objetos)
+task.spawn(function()
+    while State.Running do
+        task.wait(5)
+        if Features.AutoRescan and Features.AreaList then
+            local before = State.AreaTotal
+            ScanMap()
+            if State.AreaTotal ~= before then
+                RefreshAreasDropdown()
+            end
+        end
+    end
+end)
+
+-- Vigia: esconde o mini botao "UI" se a interface voltar por outro meio (tecla K)
+task.spawn(function()
+    while State.Running do
+        task.wait(0.4)
+        if State.HiddenByScript then
+            local ok, visible = pcall(function() return Rayfield:IsVisible() end)
+            if ok and visible then
+                State.HiddenByScript = false
+            end
+        end
+        RestoreBtn.SetVisible(State.HiddenByScript and Features.RestoreButton)
+    end
+end)
+
+Notify("ok", "Steal an Egg TP Hub carregado", "Use a aba Teleportes para ver as areas detectadas no mapa.")
